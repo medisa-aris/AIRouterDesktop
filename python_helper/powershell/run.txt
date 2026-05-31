@@ -1,0 +1,6 @@
+move 344,769
+leftclick
+sleep 5
+move 344,769
+leftclick
+sleep 5

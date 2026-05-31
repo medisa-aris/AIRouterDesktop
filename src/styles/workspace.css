@@ -1,0 +1,90 @@
+/* workspace.css */
+.ws-body { flex: 1; display: flex; min-height: 0; }
+
+/* ── Left: workspace list panel ── */
+.ws-list-panel {
+  flex: 0 0 260px; width: 260px;
+  border-right: 1px solid var(--divider);
+  display: flex; flex-direction: column;
+  background: var(--mica-tint);
+}
+.ws-list-header { padding: 10px 8px 6px; flex: 0 0 auto; }
+.ws-list-scroll { flex: 1; overflow-y: auto; padding: 2px 4px 8px; }
+
+.ws-item {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  padding: 9px 10px; border: none; background: transparent;
+  border-radius: var(--r-control); font-family: var(--font);
+  cursor: pointer; text-align: left; position: relative;
+}
+.ws-item:hover { background: var(--subtle-hover); }
+.ws-item.selected { background: var(--subtle-hover); }
+.ws-item.active-ws { font-weight: 600; }
+.ws-item-main { flex: 1; min-width: 0; }
+.ws-item-name { font-size: 13.5px; font-weight: 600; color: var(--text-primary); }
+.ws-item-path {
+  font-size: 10.5px; color: var(--text-tertiary);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  margin-top: 2px; font-family: var(--mono);
+}
+.ws-item-actions { display: none; align-items: center; gap: 2px; flex: 0 0 auto; }
+.ws-item:hover .ws-item-actions { display: flex; }
+.ws-del-btn {
+  display: grid; place-items: center; width: 22px; height: 22px;
+  border: none; background: transparent; border-radius: 3px;
+  cursor: pointer; color: var(--text-tertiary); padding: 0;
+  transition: background .1s, color .1s;
+}
+.ws-del-btn:hover { background: var(--critical-bg); color: var(--critical); }
+
+.ws-empty-list {
+  padding: 20px 12px; font-size: 12px; color: var(--text-tertiary);
+  text-align: center; line-height: 1.5;
+}
+
+/* ── New workspace creation form ── */
+.ws-create-form {
+  margin: 6px 8px 2px;
+  background: var(--card); border: 1px solid var(--card-stroke);
+  border-radius: var(--r-card); padding: 12px; display: flex;
+  flex-direction: column; gap: 8px; box-shadow: var(--shadow-card);
+}
+.ws-create-path {
+  font-size: 11.5px; color: var(--text-secondary);
+  font-family: var(--mono); background: var(--control-fill-secondary);
+  border: 1px solid var(--control-stroke); border-radius: var(--r-control);
+  padding: 5px 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ws-create-actions { display: flex; gap: 6px; }
+
+/* ── Right: memory editor panel ── */
+.ws-right-panel {
+  flex: 1; display: flex; flex-direction: column;
+  min-width: 0; overflow: hidden;
+}
+.ws-right-scroll {
+  flex: 1; overflow-y: auto; padding: 24px 28px 16px;
+  display: flex; flex-direction: column; gap: 14px;
+}
+.ws-memory-desc {
+  font-size: 12.5px; color: var(--text-secondary); line-height: 1.5;
+  background: color-mix(in oklch, var(--accent) 5%, var(--card));
+  border: 1px solid color-mix(in oklch, var(--accent) 20%, transparent);
+  border-radius: var(--r-card); padding: 10px 14px;
+}
+.ws-memory-input {
+  width: 100%; min-height: 200px; resize: vertical;
+  font-family: var(--mono); font-size: 13px; line-height: 1.65;
+}
+.ws-memory-footer {
+  display: flex; align-items: center; justify-content: space-between;
+  font-size: 12px; color: var(--text-tertiary);
+}
+
+.ws-empty {
+  flex: 1; display: flex; flex-direction: column;
+  align-items: center; justify-content: center;
+  gap: 12px; color: var(--text-tertiary); font-size: 14px;
+  padding: 40px;
+}
+.ws-empty-icon { opacity: 0.25; }
