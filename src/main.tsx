@@ -8,6 +8,7 @@ import './styles/config.css'
 import './styles/routeviz.css'
 import './styles/tokens.css'
 import './styles/workspace.css'
+import './styles/proxy.css'
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

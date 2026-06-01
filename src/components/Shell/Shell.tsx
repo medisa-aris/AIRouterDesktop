@@ -1,7 +1,6 @@
 import React, { useState, useRef } from 'react';
 import Icon from '../Icons';
-
-type NavId = 'chat' | 'route' | 'tokens' | 'config' | 'workspace';
+import type { NavId } from '../../App';
 
 interface NavItem {
   id: NavId;
@@ -10,14 +9,15 @@ interface NavItem {
 }
 
 const NAV_ITEMS: NavItem[] = [
-  { id: 'chat',      label: 'Chat',         icon: 'chat' },
-  { id: 'workspace', label: 'Workspace',    icon: 'folder' },
-  { id: 'route',     label: 'Route process', icon: 'route' },
-  { id: 'tokens',    label: 'Token usage',  icon: 'gauge' },
+  { id: 'chat',          label: 'Chat',          icon: 'chat' },
+  { id: 'workspace',     label: 'Workspace',     icon: 'folder' },
+  { id: 'route',         label: 'Route process', icon: 'route' },
+  { id: 'tokens',        label: 'Token usage',   icon: 'gauge' },
+  { id: 'proxy-monitor', label: 'Proxy Monitor', icon: 'proxy' },
 ];
 
 interface ShellProps {
-  active: NavId;
+  active: string;
   setActive: (id: NavId) => void;
   accent: string;
   dark: boolean;

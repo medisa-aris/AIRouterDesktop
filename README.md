@@ -13,6 +13,8 @@
 - [Getting Started](#getting-started)
 - [Configuration](#configuration)
 - [Routing Engine](#routing-engine)
+- [AI Proxy Gateway](#ai-proxy-gateway)
+- [Proxy Monitor](#proxy-monitor)
 - [Connectors](#connectors)
 - [Workspace System](#workspace-system)
 - [Web Crawler RAG](#web-crawler-rag)
@@ -28,6 +30,8 @@
 ## Overview
 
 AI Router sits between you and multiple LLM providers. Instead of choosing a model manually for every message, it analyses your intent — is this a coding task? a long document? a quick question? — and dispatches it to the provider best suited for that job, then streams the response back instantly.
+
+With the **AI Proxy Gateway**, any external tool, IDE extension, or automation script can connect to `localhost:{port}` using a standard API format (OpenAI, Anthropic, Ollama, or Kimi dialect) and benefit from the same intelligent routing, session history, and cost tracking — without touching a line of integration code.
 
 All API keys, settings, conversations, and workspace data are stored **locally** in SQLite and the Windows Credential Store. Nothing leaves your machine except the API calls themselves.
 
@@ -47,9 +51,25 @@ All API keys, settings, conversations, and workspace data are stored **locally**
 - Real-time **SSE streaming** from all providers
 - **Markdown rendering** with syntax-highlighted code blocks (highlight.js, GitHub theme, dark-mode token overrides)
 - **Mermaid diagram rendering** — fenced ` ```mermaid ``` ` blocks render as live SVG diagrams
-- **Routing inspector** panel showing Phase 1 decision (category, signals, ranked models with confidence bars) and Phase 2 execution — only shows models that are active and have a configured key
-- **Conversation history** with sidebar, rename, and delete
-- **Workspace file attach button** — gray/disabled when no workspace is active; accent blue with a file-count badge when a workspace is set; opens a panel to upload and toggle files
+- **Routing inspector** panel showing Phase 1 decision (category, signals, ranked models with confidence bars) and Phase 2 execution
+- **Conversation history** with sidebar, rename, and delete — proxy sessions appear here automatically with a proxy badge
+- **Workspace file attach button** — opens a panel to upload and toggle files per request
+
+### 🔀 AI Proxy Gateway *(new)*
+- Embed a local HTTP server that speaks standard LLM API formats — no code changes in your tools
+- **Four dialects:** OpenAI (`/v1/chat/completions`), Anthropic (`/v1/messages`), Ollama (`/api/chat`), Kimi (`/v1/chat/completions`)
+- Every incoming request is routed through the same RouterEngine that powers the chat UI — model hints in the request are **ignored**; routing is always content-based
+- Sessions are tracked with a composite key (`endpoint + source IP + optional X-Session-ID header`) and appear in the Chat sidebar automatically
+- Optional **bearer token** authentication per endpoint (token stored as SHA-256 hash; raw token never persisted)
+- **Workspace mapping** per endpoint — injects workspace memory and files into every proxied request
+- Configurable **session TTL** (5–480 minutes); after inactivity, the next request opens a new conversation
+- Configured and toggled from **Configuration → AI Proxy**
+
+### 📡 Proxy Monitor *(new)*
+- **Live Feed** tab — real-time animated event cards showing `Received → Routing → Streaming → Done` per request, with provider badge, routing reason, token count, latency, and cost
+- Click any card to open a **detail modal** with the full request breakdown: dialect, source, session, routing decision, token metrics, and cost
+- Live feed persists across navigation — events accumulate even while you're on another page
+- **Analytics** tab — monthly cost by provider (stacked bar), request split donut chart, token volume by model, with date-range and provider filters
 
 ### 🗺️ Route Process Visualisation
 Three visualisation modes for watching Phase 1 + Phase 2 in action:
@@ -61,27 +81,24 @@ Three visualisation modes for watching Phase 1 + Phase 2 in action:
 - Folder-based workspaces with **persistent memory** (stored as `<workspace>/.llm-router/memory.md`)
 - **Files Memory** — upload `.md`, `.txt`, or `.csv` files (max 25 MB each); CSV files are automatically converted to Markdown tables
 - Toggle individual files on/off to include or exclude them from every AI request
-- View file content in a full-screen modal viewer
 - All active workspace memory and enabled files are prepended to `systemPrompt` before every request
 
 ### 🌐 Web Crawler RAG
-- **Connector-decision block** (Phase 1.5) detects when a message needs live web data (time-sensitive terms, explicit search verbs, URLs)
-- Queries a configurable **search API** (Brave, Bing, Google PSE, or SerpAPI) for up to 50 URLs (~5 paginated calls)
-- Fetches each page with bounded concurrency and SSRF protection
-- Classifies crawl errors (`js_required`, `blocked`, `timeout`, `non_html`) — skips them gracefully, never blocks the chat
-- **Batch summarises** in groups of 10 using the routed model, bounded by a configurable **token budget** (*summarizeparam*)
-- Injects the summary as `## Retrieved Web Context` into the prompt and persists it to workspace memory
-- Visible as a "Connector check" stage on the Route process page
+- **Connector-decision block** (Phase 1.5) detects when a message needs live web data
+- Queries a configurable **search API** (Brave, Bing, Google PSE, or SerpAPI) for up to 50 URLs
+- Fetches, classifies, and batch-summarises pages; injects summary as web context into the prompt
+- Persists crawl summaries to workspace memory
 
 ### ⚙️ Configuration
-- **API Connections** — per-provider API key management with test-connection validation; Ollama uses an endpoint URL (default: `http://localhost:11434`)
-- **Model Registry** — add, edit, and delete custom models with full metadata (pricing per 1M tokens, context window, tier, strengths, speed/quality/cost ratings 1–5)
-- **Routing Strategy** — engine picker with live "Configure →" editors for both the classifier model and the rule set
-- **Data Crawler** — enable/disable, provider selection, search API key, and crawl summary token budget
-- **Standard Connectors** — granular per-connector toggles with platform labels and risk descriptions
+- **API Connections** — per-provider API key management with test-connection validation
+- **Model Registry** — add, edit, and delete custom models with full metadata
+- **Routing Strategy** — engine picker with editors for classifier model and rule set
+- **Data Crawler** — enable/disable, provider selection, search API key, token budget
+- **Standard Connectors** — granular per-connector toggles
+- **AI Proxy** *(new)* — global proxy toggle, endpoint CRUD, dialect/port/workspace/auth/TTL settings
 
 ### 🔌 Standard Connectors
-Opt-in code execution capabilities for routed models — all **disabled by default**, destructive operations require per-call approval:
+Opt-in code execution capabilities — all **disabled by default**:
 
 | Connector | Capability |
 |-----------|-----------|
@@ -103,30 +120,41 @@ Opt-in code execution capabilities for routed models — all **disabled by defau
 ## Architecture
 
 ```
-┌──────────────────────────────────────────────────────────────────┐
-│  Renderer  (React 19 + TypeScript)                                │
-│                                                                    │
-│  ChatView                                                          │
-│    Phase 1:   classify()  /  evaluateRules()  /  classifyRoute()  │
-│    Phase 1.5: decideConnectors() ──► webcrawler (if enabled)      │
-│    Phase 2:   streamChat() IPC ──► provider dispatch              │
-│                                                                    │
-│  Pages: Chat · Workspace · Route process · Token usage · Config   │
-└──────────────────────────┬───────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────┐
+│  Renderer  (React 19 + TypeScript)                                    │
+│                                                                        │
+│  ChatView                                                              │
+│    Phase 1:   classify()  /  evaluateRules()  /  classifyRoute()      │
+│    Phase 1.5: decideConnectors() ──► webcrawler (if enabled)          │
+│    Phase 2:   streamChat() IPC ──► provider dispatch                  │
+│                                                                        │
+│  Pages: Chat · Workspace · Route process · Token usage ·              │
+│         Proxy Monitor · Configuration                                  │
+└──────────────────────────┬─────────────────────────────────────────┘
                            │  contextBridge  (IPC)
-┌──────────────────────────▼───────────────────────────────────────┐
-│  Main process  (Electron / Node.js)                               │
-│                                                                    │
-│  providers/   claude · openai · kimi · ollama                     │
-│  connectors/  file · powershell · bash · html · python            │
-│               webcrawler  (search → fetch → summarise)            │
-│  summarize.ts  shared one-shot summarisation (IPC + crawler)      │
-│                                                                    │
-│  db.ts  node:sqlite                                                │
-│    conversations · messages · usage_records · api_keys            │
-│    settings · models · workspaces · workspace_files               │
-│    connector_audit                                                 │
-└──────────────────────────────────────────────────────────────────┘
+┌──────────────────────────▼─────────────────────────────────────────┐
+│  Main process  (Electron / Node.js)                                  │
+│                                                                       │
+│  providers/   claude · openai · kimi · ollama                        │
+│  connectors/  file · powershell · bash · html · python               │
+│               webcrawler  (search → fetch → summarise)               │
+│  proxy/       server.ts · session.ts · router.ts                     │
+│               dialects/  openai · anthropic · ollama · kimi          │
+│  summarize.ts  shared one-shot summarisation                         │
+│                                                                       │
+│  db.ts  node:sqlite                                                   │
+│    conversations · messages · usage_records · api_keys               │
+│    settings · models · workspaces · workspace_files                  │
+│    connector_audit                                                    │
+│    proxy_endpoints · proxy_sessions · proxy_request_log  (new)       │
+└──────────────────────────────────────────────────────────────────────┘
+         ▲
+         │  HTTP  127.0.0.1:{port}
+┌────────┴──────────────────────────────────────────────────────────┐
+│  External clients (optional)                                        │
+│  LangChain · IDE extensions · curl · scripts · automation          │
+│  — any tool speaking OpenAI / Anthropic / Ollama / Kimi format    │
+└───────────────────────────────────────────────────────────────────┘
 ```
 
 ### Two-Phase Flow
@@ -136,6 +164,8 @@ Opt-in code execution capabilities for routed models — all **disabled by defau
 | **1** | Decide | Intent classified → models scored → routing decision produced |
 | **1.5** | Connector check | Detects need for live web data; runs crawler pipeline if enabled |
 | **2** | Serve | Selected provider called via SSE; tokens forwarded to renderer in real time |
+
+The proxy gateway uses the same Phase 1 + 2 flow. The incoming API dialect is translated to an internal `StreamRequest`; the `RouterEngine` runs normally; the response is serialised back in the caller's expected format.
 
 ---
 
@@ -258,6 +288,159 @@ Rules are processed in ascending priority order; the first full match wins.
 
 ---
 
+## AI Proxy Gateway
+
+The AI Proxy Gateway turns AI Router into a local LLM API server. Any tool that speaks a standard LLM dialect can connect to `localhost:{port}` and have its requests routed through the same RouterEngine — with sessions tracked in the Chat history and usage recorded in the analytics dashboard.
+
+### How it works
+
+```
+External client  ──►  127.0.0.1:{port}  (proxy server)
+                            │
+                    DialectAdapter.parseRequest()
+                            │
+                    SessionManager  →  resolve / create session
+                            │
+                    WorkspaceService  →  inject memory + files (if mapped)
+                            │
+                    RouterEngine.route()  →  select best model
+                            │
+                    ILLMProvider.stream()  →  SSE / NDJSON response
+                            │
+                  DialectAdapter.serialize()  ──►  client receives tokens
+```
+
+The `model` field in the incoming request is **intentionally ignored** — routing is always decided by message content through the router, not by the caller's model hint.
+
+### Enabling the proxy
+
+1. Open **Configuration → AI Proxy**
+2. Toggle **Enable AI Proxy** to ON — the server starts within 500 ms
+3. Click **+ Add Endpoint** and configure:
+   - **Dialect** — the API format your client expects
+   - **Port** — loopback port to listen on (default varies by dialect)
+   - **Workspace mapping** (optional) — injects workspace context into every request
+   - **Session TTL** — inactivity threshold before a new conversation is created
+   - **Bearer token** (optional) — click *Generate Token*, copy it once, and use it as `Authorization: Bearer <token>`
+
+### Supported dialects
+
+| Dialect | Default Port | Endpoint | Stream Format |
+|---------|-------------|----------|---------------|
+| OpenAI | 8080 | `POST /v1/chat/completions` | SSE `data: {...}` |
+| Anthropic | 8081 | `POST /v1/messages` | SSE events |
+| Ollama | 11434 | `POST /api/chat` | NDJSON |
+| Kimi | 8082 | `POST /v1/chat/completions` | SSE `data: {...}` |
+
+### Test commands
+
+```powershell
+# Health check
+curl.exe http://127.0.0.1:11434/health
+# → {"status":"ok","dialect":"ollama","proxy":"llm-router"}
+
+# Ollama dialect (use --globoff to avoid curl brace-expansion on Windows)
+curl.exe --globoff http://127.0.0.1:11434/api/chat `
+  -H "Content-Type: application/json" `
+  -d '{"model":"any","messages":[{"role":"user","content":"Hello"}],"stream":false}'
+
+# PowerShell native (recommended for scripting)
+$body = @{
+  model    = "any"
+  messages = @(@{ role = "user"; content = "Write a Python hello world" })
+  stream   = $false
+} | ConvertTo-Json -Compress
+
+Invoke-RestMethod -Uri http://127.0.0.1:11434/api/chat `
+  -Method POST -ContentType "application/json" -Body $body
+
+# OpenAI dialect with bearer token
+curl.exe --globoff http://127.0.0.1:8080/v1/chat/completions `
+  -H "Content-Type: application/json" `
+  -H "Authorization: Bearer <your-token>" `
+  -d '{"messages":[{"role":"user","content":"Explain async/await"}]}'
+```
+
+### LangChain / SDK integration
+
+```python
+# Python — LangChain pointing at the proxy
+from langchain_openai import ChatOpenAI
+
+llm = ChatOpenAI(
+    base_url="http://127.0.0.1:8080/v1",
+    api_key="your-proxy-token",   # or "none" if auth is disabled
+    model="any",                  # ignored by the router
+)
+response = llm.invoke("Explain the OSI model")
+```
+
+```typescript
+// TypeScript — openai SDK pointing at the proxy
+import OpenAI from "openai";
+
+const client = new OpenAI({
+  baseURL: "http://127.0.0.1:8080/v1",
+  apiKey: "your-proxy-token",
+});
+
+const stream = await client.chat.completions.create({
+  model: "any",
+  messages: [{ role: "user", content: "Write a React component" }],
+  stream: true,
+});
+```
+
+### Session management
+
+Sessions are identified by a composite key:
+
+| Condition | Key used | Effect |
+|-----------|----------|--------|
+| Request includes `X-Session-ID` header | `{endpoint}::{X-Session-ID}` | Explicit multi-turn control |
+| No session header | `{endpoint}::{source-ip-hash}` | Automatic per-client continuity |
+| TTL expired since last request | New key | Fresh conversation |
+
+Each session maps to a conversation visible in the **Chat** sidebar, marked with a proxy badge icon (italic title, accent left-border).
+
+### Security
+
+- Proxy binds to `127.0.0.1` (loopback) only — never exposed to the network by default
+- Bearer tokens are stored as SHA-256 hashes; raw tokens are shown once at creation and never stored
+- Provider API keys are never forwarded to proxy callers
+- Request body size limited to 4 MB
+
+---
+
+## Proxy Monitor
+
+Open via the **Proxy Monitor** nav item or **Ctrl+Shift+P**.
+
+### Live Feed
+
+Displays the last 50 proxy requests as animated event cards:
+
+- Each card shows the dialect, source IP, selected model (with provider colour), routing reason, token count, cost, and latency
+- Cards animate through stages: **Received → Routing → Streaming → Done** with colour-coded stage pills
+- **Click any card** to open a detail modal showing:
+  - Stage timeline with animated node dots
+  - Full request info (dialect + endpoint path, source, session ID, timestamp)
+  - Routing decision (selected model with provider label, routing reason)
+  - Metrics (input tokens, output tokens, total tokens, estimated cost, total latency)
+  - Error details (if the request failed)
+- The live feed **persists across navigation** — events accumulate in the background while you're on other pages
+- Detail modal auto-updates in real time if the request is still in flight when you open it
+
+### Analytics
+
+- **Monthly Cost by Provider** — stacked bar chart per month, colour-coded by provider
+- **Request Split** — animated donut chart by provider with totals
+- **Token Volume** — bar chart of input + output tokens by model for the current month
+- **KPI cards** — total cost, total requests, total tokens for the selected period
+- **Filters** — date range presets (This Month / 3 Months / 6 Months) and per-provider checkboxes
+
+---
+
 ## Connectors
 
 Connectors give routed models access to local resources. When a model outputs a supported code block, a **▶ Run** button appears in the chat — click to execute (destructive actions show an approval dialog first).
@@ -288,12 +471,11 @@ The **Workspace page** (Ctrl+Shift+W) lets you:
 - Upload and manage files in the **Files Memory** section
 - Set a workspace as **Active** — memory and files then inject into every chat request
 
+Workspaces can also be **mapped to proxy endpoints** — the entire workspace context (memory + enabled files) is automatically prepended to every proxied request for that endpoint.
+
 ### Attaching files in chat
 
-Click the **📎** attach button in the composer (only active when a workspace is set) to:
-- Upload new files directly from chat
-- Toggle files on/off per request
-- See a count badge of currently-enabled files
+Click the **📎** attach button in the composer (only active when a workspace is set) to upload new files, toggle files on/off, and see a count badge of currently-enabled files.
 
 ---
 
@@ -318,7 +500,7 @@ User message  ──►  Phase 1.5: decideConnectors()
                    Phase 2  →  model sees question + web context
 ```
 
-**Security:** private/loopback IPs and non-http(s) schemes are blocked before any fetch (SSRF guard). Retrieved content is labelled as untrusted external material in the system prompt.
+**Security:** private/loopback IPs and non-http(s) schemes are blocked before any fetch (SSRF guard).
 
 ---
 
@@ -330,7 +512,7 @@ The **Token usage** page (Ctrl+Shift+T) shows:
 - Per-model input/output token breakdown
 - Spend vs. budget cap (configurable in Configuration → AI config → Spend & quota)
 
-Cost rates (per 1 M tokens, input and output separately) are stored in the model registry alongside each model definition.
+Cost rates (per 1 M tokens, input and output separately) are stored in the model registry alongside each model definition. Proxy requests are tracked alongside chat requests in the same usage records.
 
 ---
 
@@ -343,6 +525,7 @@ Cost rates (per 1 M tokens, input and output separately) are stored in the model
 | `Ctrl+Shift+R` | Route process |
 | `Ctrl+Shift+T` | Token usage |
 | `Ctrl+Shift+W` | Workspace |
+| `Ctrl+Shift+P` | Proxy Monitor |
 | `Enter` | Send message |
 | `Shift+Enter` | New line in composer |
 
@@ -356,9 +539,11 @@ Cost rates (per 1 M tokens, input and output separately) are stored in the model
 | Renderer | React 19 + TypeScript |
 | Build tool | Vite 8 |
 | Database | `node:sqlite` (Node 22 built-in, synchronous) |
+| Proxy server | Node.js built-in `http` module |
 | Markdown | Custom parser |
 | Code highlighting | highlight.js 11 |
 | Diagram rendering | Mermaid 11 |
+| Charts | Pure SVG (no external chart library) |
 | IPC bridge | Electron `contextBridge` |
 | Key storage | `safeStorage` (Windows DPAPI) |
 | Packaging | electron-builder → NSIS installer |
@@ -371,7 +556,7 @@ Cost rates (per 1 M tokens, input and output separately) are stored in the model
 ├── electron/                     Main process (Node.js)
 │   ├── main.ts                   App entry, all IPC handlers
 │   ├── preload.ts                contextBridge API surface
-│   ├── db.ts                     SQLite schema, migrations, CRUD
+│   ├── db.ts                     SQLite schema, migrations (v1–v6), CRUD
 │   ├── summarize.ts              Shared one-shot LLM call (IPC + crawler)
 │   ├── providers/
 │   │   ├── base.ts               SSE utilities, stream lifecycle
@@ -379,6 +564,16 @@ Cost rates (per 1 M tokens, input and output separately) are stored in the model
 │   │   ├── openai.ts             OpenAI Chat Completions (+ base URL param)
 │   │   ├── kimi.ts               Moonshot AI (wraps openai.ts)
 │   │   └── ollama.ts             Ollama local (wraps openai.ts)
+│   ├── proxy/                    ← AI Proxy Gateway
+│   │   ├── server.ts             HTTP server, request handler, lifecycle
+│   │   ├── session.ts            Composite-key session resolver + TTL
+│   │   ├── router.ts             Lightweight routing for proxy requests
+│   │   └── dialects/
+│   │       ├── types.ts          DialectAdapter interface
+│   │       ├── openai.ts         OpenAI /v1/chat/completions adapter
+│   │       ├── anthropic.ts      Anthropic /v1/messages adapter
+│   │       ├── ollama.ts         Ollama /api/chat NDJSON adapter
+│   │       └── kimi.ts           Kimi adapter (re-exports OpenAI)
 │   └── connectors/
 │       ├── index.ts              Enable gate + approval dialog + dispatch
 │       ├── file.ts               File system (read/write/list)
@@ -392,22 +587,24 @@ Cost rates (per 1 M tokens, input and output separately) are stored in the model
 │   ├── lib/
 │   │   ├── router.ts             classify() · evaluateRules() · decideConnectors()
 │   │   ├── models.ts             Built-in model seeds + runtime registry cache
-│   │   └── types.ts              All shared TypeScript interfaces
+│   │   └── types.ts              All shared TypeScript interfaces (incl. proxy types)
 │   ├── components/
 │   │   ├── Chat/                 ChatView · MDText · MermaidDiagram · ModelTag
-│   │   ├── Config/               ConfigView · GeneralTab · AiConfigTab
+│   │   ├── Config/               ConfigView · GeneralTab · AiConfigTab · ProxyTab
 │   │   │                         ModelForm · ClassifierModal · RulesModal
+│   │   ├── ProxyMonitor/         ProxyMonitorView (live feed + analytics + detail modal)
 │   │   ├── RouteViz/             RouteVizView (pipeline / decision / timeline)
 │   │   ├── Tokens/               TokensView
 │   │   ├── Workspace/            WorkspaceView
 │   │   └── Shell/                Shell (nav + window chrome)
 │   └── styles/                   app.css · chat.css · config.css · routeviz.css
-│                                  tokens.css · workspace.css
+│                                  tokens.css · workspace.css · proxy.css
 │
 ├── docs/
 │   ├── PRD002.md                 Workspace-Based Memory System
 │   ├── PRD003.md                 Dynamic Model Registry & Standard Connectors
 │   ├── PRD004.md                 Connector-Decision Rule Engine & Web-Crawler RAG
+│   ├── PRD005.md                 Local Proxy AI Gateway & Proxy Monitor
 │   └── SRS.md                    Base Software Requirements Specification
 │
 └── public/                       Static assets
@@ -444,12 +641,21 @@ The output installer is at `release/AI Router Setup <version>.exe`.
 3. Add seed models to `MODEL_SEEDS_SQL` in `electron/db.ts` and `MODEL_SEEDS` in `src/lib/models.ts`.
 4. Add the company entry to `COMPANY_CATALOG` in `src/components/Config/ModelForm.tsx`.
 5. Add a `--m-<name>` CSS color variable in `src/styles/app.css`.
+6. Add the provider to the proxy dispatch block in `electron/proxy/server.ts`.
+
+### Adding a new proxy dialect
+
+1. Create `electron/proxy/dialects/<name>.ts` — implement the `DialectAdapter` interface (`parseRequest`, `streamHeaders`, `formatToken`, `formatDone`, `formatError`).
+2. Add the dialect to `getDialect()` in `electron/proxy/server.ts`.
+3. Add default port and label to `DIALECT_DEFAULTS` in `src/components/Config/ProxyTab.tsx`.
+4. Extend the `ProxyDialect` union type in `src/lib/types.ts`.
 
 ### Adding a routing rule condition field
 
 1. Extend `RuleField` in `src/lib/types.ts`.
 2. Add matching logic to `matchesCondition()` in `src/lib/router.ts`.
 3. Add the field to `FIELD_META` in `src/components/Config/RulesModal.tsx`.
+4. Mirror the logic in `evalCondition()` in `electron/proxy/router.ts` so proxy requests benefit from the same rule.
 
 ### Database migrations
 
@@ -465,6 +671,8 @@ if (!vN) {
   `);
 }
 ```
+
+Current schema version: **v6** (proxy_endpoints, proxy_sessions, proxy_request_log).
 
 ---
 

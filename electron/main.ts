@@ -18,7 +18,16 @@ import {
   listModels, createModel, updateModel, deleteModel,
   getConnectorConfig, setConnectorConfig,
   listWorkspaceFiles, createWorkspaceFile, updateWorkspaceFileEnabled, deleteWorkspaceFile,
+  listProxyEndpoints, saveProxyEndpoint, deleteProxyEndpoint,
+  getProxyGlobalEnabled, setProxyGlobalEnabled,
+  getProxyLogs, getProxyMonthlyUsage,
 } from './db';
+
+import {
+  startEndpoint, stopEndpoint, stopAllEndpoints, setEventEmitter,
+} from './proxy/server';
+
+import type { ProxyEndpoint, ProxyEvent } from '../src/lib/types';
 
 import { runConnector } from './connectors/index';
 
@@ -48,6 +57,7 @@ app.setPath('cache', cacheDir);
 
 app.on('before-quit', () => {
   cancelStream('all');
+  stopAllEndpoints();
 });
 
 // ─────────────────────────────────────────────────────────────
@@ -105,9 +115,22 @@ function createWindow() {
 // APP LIFECYCLE
 // ─────────────────────────────────────────────────────────────
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   initDb();
   createWindow();
+
+  // Wire proxy event emitter so the server can push events to the renderer
+  setEventEmitter((e: ProxyEvent) => {
+    mainWindow?.webContents.send('proxy-event', e);
+  });
+
+  // Auto-start proxy endpoints that were enabled before app closed
+  if (getProxyGlobalEnabled()) {
+    const endpoints = listProxyEndpoints().filter(ep => ep.enabled);
+    for (const ep of endpoints) {
+      startEndpoint(ep).catch(() => { /* port conflict — user will see error in UI */ });
+    }
+  }
 });
 
 app.on('window-all-closed', () => {
@@ -611,3 +634,50 @@ ipcMain.handle('rename-conversation', (_e, id: string, title: string) =>
 ipcMain.handle('summarize-text', async (_e, text: string, modelId: string) => {
   return summarizeBatch(text, modelId);
 });
+
+// ─────────────────────────────────────────────────────────────
+// PROXY GATEWAY IPC
+// ─────────────────────────────────────────────────────────────
+
+ipcMain.handle('proxy-get-config', () => ({
+  enabled: getProxyGlobalEnabled(),
+  endpoints: listProxyEndpoints(),
+}));
+
+ipcMain.handle('proxy-set-enabled', async (_e, enabled: boolean) => {
+  setProxyGlobalEnabled(enabled);
+  const endpoints = listProxyEndpoints().filter(ep => ep.enabled);
+  if (enabled) {
+    const errors: string[] = [];
+    for (const ep of endpoints) {
+      try { await startEndpoint(ep); } catch (err) { errors.push(String(err)); }
+    }
+    if (errors.length) return { ok: false, errors };
+  } else {
+    stopAllEndpoints();
+  }
+  return { ok: true };
+});
+
+ipcMain.handle('proxy-save-endpoint', async (_e, ep: ProxyEndpoint) => {
+  try {
+    saveProxyEndpoint(ep);
+    // Restart server for this endpoint if proxy is globally enabled and endpoint is enabled
+    stopEndpoint(ep.id);
+    if (ep.enabled && getProxyGlobalEnabled()) {
+      await startEndpoint(ep);
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: (err as Error).message };
+  }
+});
+
+ipcMain.handle('proxy-delete-endpoint', (_e, id: string) => {
+  stopEndpoint(id);
+  deleteProxyEndpoint(id);
+});
+
+ipcMain.handle('proxy-get-logs', (_e, limit?: number) => getProxyLogs(limit));
+
+ipcMain.handle('proxy-get-monthly-usage', () => getProxyMonthlyUsage());

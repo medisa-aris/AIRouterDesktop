@@ -55,6 +55,7 @@ const Icon: React.FC<IconProps> = ({ name, size = 16, stroke = 1.6, style }) => 
     target: <g {...p}><circle cx="10" cy="10" r="7"/><circle cx="10" cy="10" r="3.5"/><circle cx="10" cy="10" r="0.6"/></g>,
     trash: <g {...p}><path d="M5 5h10M8 3h4M6 5v10a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2V5M8 8v6M12 8v6"/></g>,
     folder: <g {...p}><path d="M3 7.5h3.5l1.5-2h9v11H3V7.5z"/></g>,
+    proxy: <g {...p}><rect x="2" y="5" width="7" height="10" rx="1.5"/><rect x="11" y="3" width="7" height="6" rx="1.5"/><rect x="11" y="11" width="7" height="6" rx="1.5"/><path d="M9 10h2M9 14h2M9 6h2"/></g>,
   };
 
   return (

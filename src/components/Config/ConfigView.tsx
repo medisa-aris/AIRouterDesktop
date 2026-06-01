@@ -1,9 +1,10 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import GeneralTab from './GeneralTab';
 import AiConfigTab from './AiConfigTab';
-import type { ModelDef } from '../../lib/types';
+import ProxyTab from './ProxyTab';
+import type { ModelDef, Workspace } from '../../lib/types';
 
-type TabId = 'general' | 'aiconfig';
+type TabId = 'general' | 'aiconfig' | 'proxy';
 
 interface ConfigViewProps {
   models: ModelDef[];
@@ -15,6 +16,11 @@ const ConfigView: React.FC<ConfigViewProps> = ({ models, refreshModels, onUsageR
   const [activeTab, setActiveTab] = useState<TabId>(() => {
     return (localStorage.getItem('configTab') as TabId | null) ?? 'general';
   });
+  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+
+  useEffect(() => {
+    window.llmApi?.listWorkspaces().then(setWorkspaces).catch(() => {});
+  }, []);
 
   const switchTab = (tab: TabId) => {
     setActiveTab(tab);
@@ -39,6 +45,12 @@ const ConfigView: React.FC<ConfigViewProps> = ({ models, refreshModels, onUsageR
           >
             AI config
           </button>
+          <button
+            className={'config-tab-btn' + (activeTab === 'proxy' ? ' active' : '')}
+            onClick={() => switchTab('proxy')}
+          >
+            AI Proxy
+          </button>
         </div>
       </div>
 
@@ -50,6 +62,7 @@ const ConfigView: React.FC<ConfigViewProps> = ({ models, refreshModels, onUsageR
           onUsageReset={onUsageReset}
         />
       )}
+      {activeTab === 'proxy' && <ProxyTab workspaces={workspaces} />}
     </div>
   );
 };

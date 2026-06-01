@@ -5,10 +5,11 @@ import ConfigView from './components/Config/ConfigView';
 import RouteVizView from './components/RouteViz/RouteVizView';
 import TokensView from './components/Tokens/TokensView';
 import WorkspaceView from './components/Workspace/WorkspaceView';
+import ProxyMonitorView from './components/ProxyMonitor/ProxyMonitorView';
 import { seedModels, MODEL_SEEDS } from './lib/models';
 import type { AppSettings, ModelDef, Workspace } from './lib/types';
 
-type NavId = 'chat' | 'route' | 'tokens' | 'config' | 'workspace';
+export type NavId = 'chat' | 'route' | 'tokens' | 'config' | 'workspace' | 'proxy-monitor';
 
 type Tweaks = Pick<AppSettings, 'accent' | 'dark' | 'chatLayout' | 'routeViz'>;
 
@@ -75,7 +76,7 @@ const App: React.FC = () => {
     const onKey = (e: KeyboardEvent) => {
       if (!e.ctrlKey || !e.shiftKey) return;
       const map: Record<string, NavId> = {
-        c: 'chat', f: 'config', r: 'route', t: 'tokens', w: 'workspace',
+        c: 'chat', f: 'config', r: 'route', t: 'tokens', w: 'workspace', p: 'proxy-monitor',
       };
       const nav = map[e.key.toLowerCase()];
       if (nav) { e.preventDefault(); setActive(nav); }
@@ -116,6 +117,13 @@ const App: React.FC = () => {
           onSetActiveWorkspace={handleSetActiveWorkspace}
         />
       )}
+      {/* ProxyMonitorView stays mounted so live feed accumulates events across navigation */}
+      <div style={{
+        display: active === 'proxy-monitor' ? 'flex' : 'none',
+        flexDirection: 'column', flex: 1, minHeight: 0,
+      }}>
+        <ProxyMonitorView />
+      </div>
     </Shell>
   );
 };

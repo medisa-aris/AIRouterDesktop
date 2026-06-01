@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { LLMApi, StreamRequest, AppSettings, TokenUsage, Workspace, ModelDef, ConnectorConfig, ConnectorRequest, WorkspaceFile } from '../src/lib/types';
+import type { LLMApi, StreamRequest, AppSettings, TokenUsage, Workspace, ModelDef, ConnectorConfig, ConnectorRequest, WorkspaceFile, ProxyEndpoint, ProxyEvent } from '../src/lib/types';
 
 const api: LLMApi = {
   streamChat: (req: StreamRequest) => ipcRenderer.invoke('stream-chat', req),
@@ -73,6 +73,20 @@ const api: LLMApi = {
     const handler = (_: Electron.IpcRendererEvent, id: string, err: string) => cb(id, err);
     ipcRenderer.on('stream-error', handler);
     return () => ipcRenderer.removeListener('stream-error', handler);
+  },
+
+  // Proxy Gateway
+  getProxyConfig: () => ipcRenderer.invoke('proxy-get-config'),
+  setProxyEnabled: (enabled: boolean) => ipcRenderer.invoke('proxy-set-enabled', enabled),
+  saveProxyEndpoint: (ep: ProxyEndpoint) => ipcRenderer.invoke('proxy-save-endpoint', ep),
+  deleteProxyEndpoint: (id: string) => ipcRenderer.invoke('proxy-delete-endpoint', id),
+  getProxyLogs: (limit?: number) => ipcRenderer.invoke('proxy-get-logs', limit),
+  getProxyMonthlyUsage: () => ipcRenderer.invoke('proxy-get-monthly-usage'),
+
+  onProxyEvent: (cb: (event: ProxyEvent) => void) => {
+    const handler = (_: Electron.IpcRendererEvent, e: ProxyEvent) => cb(e);
+    ipcRenderer.on('proxy-event', handler);
+    return () => ipcRenderer.removeListener('proxy-event', handler);
   },
 };
 

@@ -223,6 +223,14 @@ const ChatView: React.FC<ChatViewProps> = ({
     refreshConversations();
   }, [conversationId, refreshConversations, activeWorkspace?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Auto-refresh sidebar when proxy completes a request
+  useEffect(() => {
+    if (!window.llmApi?.onProxyEvent) return;
+    return window.llmApi.onProxyEvent((e) => {
+      if (e.type === 'done') setTimeout(() => refreshConversations(), 400);
+    });
+  }, [refreshConversations]);
+
   useEffect(() => {
     if (scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
@@ -852,17 +860,21 @@ const ChatView: React.FC<ChatViewProps> = ({
               {conversations.length === 0 && (
                 <div className="conv-empty">No saved conversations yet. Start chatting!</div>
               )}
-              {conversations.map(c => (
+              {conversations.map(c => {
+                const isProxy = c.title.startsWith('[Proxy]');
+                // Strip "[Proxy] " prefix for display; keep original for tooltip
+                const displayTitle = isProxy ? c.title.replace(/^\[Proxy\]\s*/, '') : c.title;
+                return (
                 <button
                   key={c.id}
-                  className={'conv-item' + (c.id === conversationId ? ' active' : '')}
+                  className={'conv-item' + (c.id === conversationId ? ' active' : '') + (isProxy ? ' conv-item-proxy' : '')}
                   onClick={() => {
                     if (renamingId === c.id) return;
                     onSelectConversation(c.id);
                   }}
                   title={c.title}
                 >
-                  <Icon name="chat" size={12} style={{ flex: '0 0 auto' }} />
+                  <Icon name={isProxy ? 'proxy' : 'chat'} size={12} style={{ flex: '0 0 auto', color: isProxy ? 'var(--accent)' : undefined }} />
 
                   {renamingId === c.id ? (
                     <input
@@ -878,7 +890,7 @@ const ChatView: React.FC<ChatViewProps> = ({
                       autoFocus
                     />
                   ) : (
-                    <span className="conv-title">{c.title}</span>
+                    <span className="conv-title">{displayTitle}</span>
                   )}
 
                   <span className="conv-time">{fmtRelTime(c.updatedAt)}</span>
@@ -908,7 +920,8 @@ const ChatView: React.FC<ChatViewProps> = ({
                     </button>
                   </span>
                 </button>
-              ))}
+                );
+              })}
             </div>
             <div className="sidebar-resize-handle" onPointerDown={handleSidebarResizePointerDown} />
           </aside>

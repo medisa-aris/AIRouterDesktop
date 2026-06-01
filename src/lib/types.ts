@@ -271,6 +271,90 @@ export interface LLMApi {
   onToken: (cb: (id: string, token: string) => void) => () => void;
   onStreamEnd: (cb: (id: string, usage: TokenUsage) => void) => () => void;
   onStreamError: (cb: (id: string, err: string) => void) => () => void;
+  // Proxy Gateway
+  getProxyConfig: () => Promise<ProxyConfig>;
+  setProxyEnabled: (enabled: boolean) => Promise<void>;
+  saveProxyEndpoint: (ep: ProxyEndpoint) => Promise<{ ok: boolean; error?: string }>;
+  deleteProxyEndpoint: (id: string) => Promise<void>;
+  getProxyLogs: (limit?: number) => Promise<ProxyRequestLog[]>;
+  getProxyMonthlyUsage: () => Promise<ProxyMonthlyUsage[]>;
+  onProxyEvent: (cb: (event: ProxyEvent) => void) => () => void;
+}
+
+// ── Proxy Gateway types ─────────────────────────────────────────────────────
+
+export type ProxyDialect = 'openai' | 'anthropic' | 'ollama' | 'kimi';
+
+export interface ProxyEndpoint {
+  id: string;
+  name: string;
+  dialect: ProxyDialect;
+  port: number;
+  enabled: boolean;
+  authTokenHash?: string;   // SHA-256 hex stored; raw token never persisted
+  workspaceId?: string;
+  sessionTtlMin: number;
+  createdAt?: number;
+}
+
+export interface ProxySession {
+  id: string;
+  compositeKey: string;
+  endpointId: string;
+  workspaceId?: string;
+  conversationId?: string;
+  createdAt: number;
+  lastActiveAt: number;
+}
+
+export interface ProxyRequestLog {
+  id: string;
+  sessionId?: string;
+  endpointId: string;
+  dialect: string;
+  sourceIpHash?: string;
+  selectedModel?: string;
+  routingReason?: string;
+  tokensIn: number;
+  tokensOut: number;
+  costUsd: number;
+  latencyMs: number;
+  httpStatus: number;
+  errorCode?: string;
+  createdAt: number;
+}
+
+export type ProxyEventType = 'received' | 'routing' | 'streaming' | 'done' | 'error';
+
+export interface ProxyEvent {
+  id: string;
+  type: ProxyEventType;
+  endpointId: string;
+  dialect: string;
+  sourceLabel: string;
+  sessionId?: string;
+  selectedModel?: string;
+  routingReason?: string;
+  tokensIn?: number;
+  tokensOut?: number;
+  costUsd?: number;
+  latencyMs?: number;
+  error?: string;
+  timestamp: number;
+}
+
+export interface ProxyMonthlyUsage {
+  modelId: string;
+  month: string;
+  tokensIn: number;
+  tokensOut: number;
+  costUsd: number;
+  requestCount: number;
+}
+
+export interface ProxyConfig {
+  enabled: boolean;
+  endpoints: ProxyEndpoint[];
 }
 
 declare global {

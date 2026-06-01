@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type {
   AppSettings, ModelDef, TokenUsage, UsageRecord,
   ConnectorConfig, ConnectorSettings, Workspace, WorkspaceFile,
+  ProxyEndpoint, ProxySession, ProxyRequestLog, ProxyMonthlyUsage,
 } from '../src/lib/types.js';
 
 let db: DatabaseSync;
@@ -297,6 +298,9 @@ export function initDb(): void {
         VALUES (5, 'workspace_files table');
     `);
   }
+
+  // Migration v6 — Proxy Gateway tables
+  runMigrationV6();
 }
 
 // ── API Keys (encrypted with safeStorage) ───────────────────────────────────
@@ -650,23 +654,32 @@ export function saveMessage(msg: {
 }
 
 export function listConversations(workspaceId?: string | null): Array<{ id: string; title: string; updatedAt: number; lastModel: string | null; lastCategory: string | null }> {
-  const wsFilter = workspaceId != null
-    ? 'AND c.workspace_id = ?'
-    : workspaceId === null
-      ? 'AND c.workspace_id IS NULL'
-      : '';
-  const sql = `SELECT c.id, c.title, c.updated_at,
-       (SELECT model_id FROM messages WHERE conversation_id = c.id AND role = 'assistant'
-        ORDER BY created_at DESC LIMIT 1) AS last_model,
-       (SELECT category FROM messages WHERE conversation_id = c.id AND role = 'assistant'
-        ORDER BY created_at DESC LIMIT 1) AS last_category
-     FROM conversations c
-     WHERE c.deleted_at IS NULL ${wsFilter}
-     ORDER BY c.updated_at DESC LIMIT 50`;
-  const rows = (workspaceId != null
-    ? db.prepare(sql).all(workspaceId)
-    : db.prepare(sql).all()
-  ) as Array<{ id: string; title: string; updated_at: number; last_model: string | null; last_category: string | null }>;
+  // Always include proxy sessions (title starts with '[Proxy]') alongside workspace filter.
+  const baseSelect = `SELECT c.id, c.title, c.updated_at,
+     (SELECT model_id FROM messages WHERE conversation_id = c.id AND role = 'assistant'
+      ORDER BY created_at DESC LIMIT 1) AS last_model,
+     (SELECT category FROM messages WHERE conversation_id = c.id AND role = 'assistant'
+      ORDER BY created_at DESC LIMIT 1) AS last_category
+   FROM conversations c
+   WHERE c.deleted_at IS NULL`;
+
+  let sql: string;
+  let rows: Array<{ id: string; title: string; updated_at: number; last_model: string | null; last_category: string | null }>;
+
+  if (workspaceId != null) {
+    // Workspace active: show that workspace's conversations + all proxy sessions
+    sql = `${baseSelect} AND (c.workspace_id = ? OR c.title LIKE '[Proxy]%') ORDER BY c.updated_at DESC LIMIT 100`;
+    rows = db.prepare(sql).all(workspaceId) as typeof rows;
+  } else if (workspaceId === null) {
+    // Explicit null: workspace-less conversations + proxy sessions
+    sql = `${baseSelect} AND (c.workspace_id IS NULL OR c.title LIKE '[Proxy]%') ORDER BY c.updated_at DESC LIMIT 100`;
+    rows = db.prepare(sql).all() as typeof rows;
+  } else {
+    // undefined: show everything
+    sql = `${baseSelect} ORDER BY c.updated_at DESC LIMIT 100`;
+    rows = db.prepare(sql).all() as typeof rows;
+  }
+
   return rows.map(r => ({
     id: r.id, title: r.title, updatedAt: r.updated_at,
     lastModel: r.last_model, lastCategory: r.last_category,
@@ -789,4 +802,245 @@ export function logConnectorAudit(connector: string, action: string, approved: b
        VALUES (?, ?, ?, ?)`
     ).run(connector, action, approved ? 1 : 0, detail ?? null);
   } catch { /* non-fatal */ }
+}
+
+// ── Migration V6 — Proxy Gateway tables ──────────────────────────────────────
+
+export function runMigrationV6(): void {
+  const v6 = db.prepare('SELECT version FROM schema_version WHERE version = 6').get() as Record<string, unknown> | undefined;
+  if (v6) return;
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS proxy_endpoints (
+      id              TEXT    PRIMARY KEY,
+      name            TEXT    NOT NULL DEFAULT '',
+      dialect         TEXT    NOT NULL CHECK(dialect IN ('openai','anthropic','ollama','kimi')),
+      port            INTEGER NOT NULL,
+      enabled         INTEGER NOT NULL DEFAULT 1,
+      auth_token_hash TEXT,
+      workspace_id    TEXT    REFERENCES workspaces(id) ON DELETE SET NULL,
+      session_ttl_min INTEGER NOT NULL DEFAULT 30,
+      created_at      INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS proxy_sessions (
+      id                  TEXT    PRIMARY KEY,
+      composite_key       TEXT    NOT NULL UNIQUE,
+      endpoint_id         TEXT    NOT NULL REFERENCES proxy_endpoints(id) ON DELETE CASCADE,
+      workspace_id        TEXT    REFERENCES workspaces(id) ON DELETE SET NULL,
+      source_ip_hash      TEXT,
+      external_session_id TEXT,
+      conversation_id     TEXT    REFERENCES conversations(id),
+      created_at          INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+      last_active_at      INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_proxy_sessions_key ON proxy_sessions(composite_key);
+    CREATE INDEX IF NOT EXISTS idx_proxy_sessions_endpoint ON proxy_sessions(endpoint_id);
+
+    CREATE TABLE IF NOT EXISTS proxy_request_log (
+      id              TEXT    PRIMARY KEY,
+      session_id      TEXT    REFERENCES proxy_sessions(id),
+      endpoint_id     TEXT    NOT NULL,
+      dialect         TEXT    NOT NULL,
+      source_ip_hash  TEXT,
+      selected_model  TEXT,
+      routing_reason  TEXT,
+      tokens_in       INTEGER NOT NULL DEFAULT 0,
+      tokens_out      INTEGER NOT NULL DEFAULT 0,
+      cost_usd        REAL    NOT NULL DEFAULT 0,
+      latency_ms      INTEGER NOT NULL DEFAULT 0,
+      http_status     INTEGER NOT NULL DEFAULT 200,
+      error_code      TEXT,
+      created_at      INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_proxy_log_created ON proxy_request_log(created_at);
+    CREATE INDEX IF NOT EXISTS idx_proxy_log_endpoint ON proxy_request_log(endpoint_id);
+
+    INSERT OR IGNORE INTO schema_version (version, description)
+      VALUES (6, 'Proxy Gateway: proxy_endpoints, proxy_sessions, proxy_request_log');
+  `);
+}
+
+// ── Proxy endpoints CRUD ─────────────────────────────────────────────────────
+
+function rowToProxyEndpoint(r: Record<string, unknown>): ProxyEndpoint {
+  return {
+    id:             r.id as string,
+    name:           r.name as string,
+    dialect:        r.dialect as ProxyEndpoint['dialect'],
+    port:           Number(r.port),
+    enabled:        (r.enabled as number) === 1,
+    authTokenHash:  (r.auth_token_hash as string | null) ?? undefined,
+    workspaceId:    (r.workspace_id as string | null) ?? undefined,
+    sessionTtlMin:  Number(r.session_ttl_min ?? 30),
+    createdAt:      Number(r.created_at),
+  };
+}
+
+export function listProxyEndpoints(): ProxyEndpoint[] {
+  const rows = db.prepare(
+    'SELECT * FROM proxy_endpoints ORDER BY created_at ASC'
+  ).all() as Array<Record<string, unknown>>;
+  return rows.map(rowToProxyEndpoint);
+}
+
+export function saveProxyEndpoint(ep: ProxyEndpoint): void {
+  db.prepare(`
+    INSERT INTO proxy_endpoints (id, name, dialect, port, enabled, auth_token_hash, workspace_id, session_ttl_min)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      name            = excluded.name,
+      dialect         = excluded.dialect,
+      port            = excluded.port,
+      enabled         = excluded.enabled,
+      auth_token_hash = excluded.auth_token_hash,
+      workspace_id    = excluded.workspace_id,
+      session_ttl_min = excluded.session_ttl_min
+  `).run(
+    ep.id, ep.name, ep.dialect, ep.port,
+    ep.enabled ? 1 : 0,
+    ep.authTokenHash ?? null,
+    ep.workspaceId ?? null,
+    ep.sessionTtlMin,
+  );
+}
+
+export function deleteProxyEndpoint(id: string): void {
+  db.prepare('DELETE FROM proxy_endpoints WHERE id = ?').run(id);
+}
+
+export function getProxyGlobalEnabled(): boolean {
+  const row = db.prepare(`SELECT value FROM settings WHERE key = 'proxyEnabled'`).get() as
+    { value: string } | undefined;
+  if (!row) return false;
+  try { return JSON.parse(row.value) === true; } catch { return false; }
+}
+
+export function setProxyGlobalEnabled(enabled: boolean): void {
+  db.prepare(
+    `INSERT INTO settings (key, value, updated_at)
+     VALUES ('proxyEnabled', ?, strftime('%s','now'))
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+  ).run(JSON.stringify(enabled));
+}
+
+// ── Proxy sessions ────────────────────────────────────────────────────────────
+
+export function getProxySessionByKey(compositeKey: string): ProxySession | undefined {
+  const row = db.prepare(
+    'SELECT * FROM proxy_sessions WHERE composite_key = ?'
+  ).get(compositeKey) as Record<string, unknown> | undefined;
+  if (!row) return undefined;
+  return {
+    id:             row.id as string,
+    compositeKey:   row.composite_key as string,
+    endpointId:     row.endpoint_id as string,
+    workspaceId:    (row.workspace_id as string | null) ?? undefined,
+    conversationId: (row.conversation_id as string | null) ?? undefined,
+    createdAt:      Number(row.created_at),
+    lastActiveAt:   Number(row.last_active_at),
+  };
+}
+
+export function createProxySession(
+  id: string,
+  compositeKey: string,
+  endpointId: string,
+  conversationId: string,
+  workspaceId?: string,
+  sourceIpHash?: string,
+  externalSessionId?: string,
+): ProxySession {
+  const now = Math.floor(Date.now() / 1000);
+  db.prepare(`
+    INSERT INTO proxy_sessions
+      (id, composite_key, endpoint_id, workspace_id, source_ip_hash, external_session_id, conversation_id, created_at, last_active_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(id, compositeKey, endpointId, workspaceId ?? null, sourceIpHash ?? null, externalSessionId ?? null, conversationId, now, now);
+  return { id, compositeKey, endpointId, workspaceId, conversationId, createdAt: now, lastActiveAt: now };
+}
+
+export function touchProxySession(id: string): void {
+  const now = Math.floor(Date.now() / 1000);
+  db.prepare('UPDATE proxy_sessions SET last_active_at = ? WHERE id = ?').run(now, id);
+}
+
+// ── Proxy request log ─────────────────────────────────────────────────────────
+
+export function appendProxyLog(entry: {
+  id: string;
+  sessionId?: string;
+  endpointId: string;
+  dialect: string;
+  sourceIpHash?: string;
+  selectedModel?: string;
+  routingReason?: string;
+  tokensIn: number;
+  tokensOut: number;
+  costUsd: number;
+  latencyMs: number;
+  httpStatus: number;
+  errorCode?: string;
+}): void {
+  try {
+    db.prepare(`
+      INSERT INTO proxy_request_log
+        (id, session_id, endpoint_id, dialect, source_ip_hash, selected_model, routing_reason,
+         tokens_in, tokens_out, cost_usd, latency_ms, http_status, error_code)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      entry.id, entry.sessionId ?? null, entry.endpointId, entry.dialect,
+      entry.sourceIpHash ?? null, entry.selectedModel ?? null, entry.routingReason ?? null,
+      entry.tokensIn, entry.tokensOut, entry.costUsd, entry.latencyMs,
+      entry.httpStatus, entry.errorCode ?? null,
+    );
+  } catch { /* non-fatal */ }
+}
+
+export function getProxyLogs(limit = 200): ProxyRequestLog[] {
+  const rows = db.prepare(
+    `SELECT * FROM proxy_request_log ORDER BY created_at DESC LIMIT ?`
+  ).all(limit) as Array<Record<string, unknown>>;
+  return rows.map(r => ({
+    id:            r.id as string,
+    sessionId:     (r.session_id as string | null) ?? undefined,
+    endpointId:    r.endpoint_id as string,
+    dialect:       r.dialect as string,
+    sourceIpHash:  (r.source_ip_hash as string | null) ?? undefined,
+    selectedModel: (r.selected_model as string | null) ?? undefined,
+    routingReason: (r.routing_reason as string | null) ?? undefined,
+    tokensIn:      Number(r.tokens_in),
+    tokensOut:     Number(r.tokens_out),
+    costUsd:       Number(r.cost_usd),
+    latencyMs:     Number(r.latency_ms),
+    httpStatus:    Number(r.http_status),
+    errorCode:     (r.error_code as string | null) ?? undefined,
+    createdAt:     Number(r.created_at),
+  }));
+}
+
+export function getProxyMonthlyUsage(): ProxyMonthlyUsage[] {
+  const rows = db.prepare(`
+    SELECT
+      selected_model  AS model_id,
+      strftime('%Y-%m', datetime(created_at, 'unixepoch')) AS month,
+      SUM(tokens_in)   AS tokens_in,
+      SUM(tokens_out)  AS tokens_out,
+      SUM(cost_usd)    AS cost_usd,
+      COUNT(*)         AS request_count
+    FROM proxy_request_log
+    WHERE selected_model IS NOT NULL
+    GROUP BY selected_model, month
+    ORDER BY month DESC, cost_usd DESC
+  `).all() as Array<Record<string, unknown>>;
+  return rows.map(r => ({
+    modelId:      r.model_id as string,
+    month:        r.month as string,
+    tokensIn:     Number(r.tokens_in),
+    tokensOut:    Number(r.tokens_out),
+    costUsd:      Number(r.cost_usd),
+    requestCount: Number(r.request_count),
+  }));
 }
