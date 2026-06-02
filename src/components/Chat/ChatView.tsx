@@ -578,16 +578,21 @@ const ChatView: React.FC<ChatViewProps> = ({
           setStream((s) => s + token);
           setLiveTok((tok) => tok + 1);
           setLiveCost((c) => c + (model.outPrice / 1_000_000));
+          // When tokens arrive after a tool call, restore streaming phase
+          // so the bubble stays visible (tool-calling phase hides the bubble)
+          setPhase((p) => (p === 'tool-calling' ? 'streaming' : p));
         });
 
         // Tool-call event: model is invoking an MCP tool
         const offToolCall = window.llmApi.onToolCall?.((id, tool) => {
           if (id !== streamId) return;
-          setPhase('tool-calling');
-          // Append a transient "calling tool…" token to the stream for visibility
-          const notice = `\n\n🔧 *Calling **${tool.toolName}** via ${tool.serverName}…*\n\n`;
+          // Append a visible notice to the stream — keep in streaming phase
+          // so the bubble stays on screen while the tool executes
+          const notice = `\n\n🔧 Calling **${tool.toolName}** via ${tool.serverName}…\n\n`;
           streamTextRef.current += notice;
           setStream((s) => s + notice);
+          // Set tool-calling phase only for the indicator; bubble shows for both phases
+          setPhase('tool-calling');
         });
 
         const offEnd = window.llmApi.onStreamEnd((id, usage) => {
@@ -1141,13 +1146,18 @@ const ChatView: React.FC<ChatViewProps> = ({
                   {(phase === 'classifying' || phase === 'routing') && trace && (
                     <RoutingTrace trace={trace} phase={phase} />
                   )}
-                  {phase === 'streaming' && trace && (
+                  {(phase === 'streaming' || phase === 'tool-calling') && trace && (
                     <>
                       <div className="msg-head">
                         <ModelTag id={trace.ranked[0].id} size="lg" />
                         <span className="msg-cat">
                           <Icon name="filter" size={11} /> {trace.category}
                         </span>
+                        {phase === 'tool-calling' && (
+                          <span className="msg-cat" style={{ color: 'var(--accent)' }}>
+                            <Icon name="plug" size={11} /> using tool
+                          </span>
+                        )}
                         <span className="msg-cost live">
                           {fmtCost(liveCost)} · {liveTok} tok
                         </span>
