@@ -206,22 +206,42 @@ const ChatView: React.FC<ChatViewProps> = ({
     return () => document.removeEventListener('mousedown', handler);
   }, [attachPanelOpen]);
 
-  // Load MCP registry on mount + subscribe to status events
-  useEffect(() => {
+  // Load MCP registry on mount + keep it fresh via event subscription.
+  // ChatView stays always-mounted so the registry may have changed since
+  // first load (e.g. user added a server in Config → MCP then came back).
+  const refreshMcpRegistry = useCallback(() => {
     if (!window.llmApi?.getMcpRegistry) return;
     window.llmApi.getMcpRegistry().then(setMcpServers).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!window.llmApi?.getMcpRegistry) return;
+    // Initial load
+    refreshMcpRegistry();
     window.llmApi.listMcpStatus().then((statuses) => {
       const map: Record<string, McpServerStatus> = {};
       for (const s of statuses) map[s.id] = s.status;
       setMcpStatusMap(map);
     }).catch(() => {});
+
     const unsub = window.llmApi?.onMcpEvent?.((e: McpEvent) => {
       if (e.type === 'status-change' && e.status) {
         setMcpStatusMap((prev) => ({ ...prev, [e.serverId]: e.status! }));
+        // Re-fetch the full registry whenever a new status-change arrives.
+        // This handles the case where the user adds a server in Config while
+        // Chat is already mounted — the connection attempt fires a status-change
+        // which triggers a registry refresh so the server appears in the popover.
+        setMcpServers((prev) => {
+          const isNewServer = !prev.some((s) => s.id === e.serverId);
+          if (isNewServer) {
+            window.llmApi?.getMcpRegistry?.().then(setMcpServers).catch(() => {});
+          }
+          return prev;
+        });
       }
     });
     return unsub ?? undefined;
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [refreshMcpRegistry]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Reload workspace MCP state when active workspace changes
   useEffect(() => {
@@ -1266,7 +1286,7 @@ const ChatView: React.FC<ChatViewProps> = ({
                   {/* Badge: enabled MCP count */}
                   {(() => {
                     const count = mcpServers.filter((s) =>
-                      mcpConvOverride[s.id] ?? mcpWorkspaceState[s.id] ?? false
+                      mcpConvOverride[s.id] ?? mcpWorkspaceState[s.id] ?? s.enabledGlobal
                     ).length;
                     return count > 0 ? (
                       <span style={{
@@ -1296,7 +1316,7 @@ const ChatView: React.FC<ChatViewProps> = ({
                           </p>
                         )}
                         {mcpServers.map((s) => {
-                          const enabled = mcpConvOverride[s.id] ?? mcpWorkspaceState[s.id] ?? false;
+                          const enabled = mcpConvOverride[s.id] ?? mcpWorkspaceState[s.id] ?? s.enabledGlobal;
                           const status = mcpStatusMap[s.id] ?? 'disconnected';
                           const statusColor = status === 'connected' ? '#22c55e' : status === 'error' ? '#ef4444' : '#94a3b8';
                           return (

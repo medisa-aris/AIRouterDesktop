@@ -19,7 +19,9 @@ export function decideMcp(
   for (const server of servers) {
     // Resolve effective-enabled: conversationOverride wins, then workspaceState, then false
     const effectiveEnabled =
-      conversationOverride?.[server.id] ?? workspaceState[server.id] ?? false;
+      // Fall back to server.enabledGlobal when there is no workspace state
+      // (i.e. no workspace is active) so globally-enabled servers are active by default.
+      conversationOverride?.[server.id] ?? workspaceState[server.id] ?? server.enabledGlobal;
 
     if (!effectiveEnabled || !server.enabledGlobal) continue;
 
