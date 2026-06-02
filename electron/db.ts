@@ -7,6 +7,7 @@ import type {
   AppSettings, ModelDef, TokenUsage, UsageRecord,
   ConnectorConfig, ConnectorSettings, Workspace, WorkspaceFile,
   ProxyEndpoint, ProxySession, ProxyRequestLog, ProxyMonthlyUsage,
+  McpServer, McpToolInfo,
 } from '../src/lib/types.js';
 
 let db: DatabaseSync;
@@ -37,7 +38,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   crawlSummaryTokenBudget: 1500,
   classifierModelId: 'claude-sonnet-4.5',
   routingRules: [],
-};
+  mcpEnabled: false,
+  mcpSelection: 'auto',
+} as AppSettings;
 
 const DEFAULT_CONNECTOR_CONFIG: ConnectorConfig = {
   file:       { enabled: false, readOnly: false, scopeToWorkspace: true, timeoutMs: 30000 },
@@ -301,6 +304,9 @@ export function initDb(): void {
 
   // Migration v6 — Proxy Gateway tables
   runMigrationV6();
+
+  // Migration v7 — MCP registry + workspace MCP state
+  runMigrationV7();
 }
 
 // ── API Keys (encrypted with safeStorage) ───────────────────────────────────
@@ -1054,4 +1060,151 @@ export function getProxyMonthlyUsage(): ProxyMonthlyUsage[] {
     costUsd:      Number(r.cost_usd),
     requestCount: Number(r.request_count),
   }));
+}
+
+// ── Migration V7 — MCP registry + workspace MCP state ────────────────────────
+
+export function runMigrationV7(): void {
+  const v7 = db.prepare('SELECT version FROM schema_version WHERE version = 7').get() as Record<string, unknown> | undefined;
+  if (v7) return;
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS mcp_servers (
+      id              TEXT    PRIMARY KEY,
+      name            TEXT    NOT NULL UNIQUE,
+      description     TEXT    NOT NULL DEFAULT '',
+      transport       TEXT    NOT NULL CHECK (transport IN ('stdio','http')),
+      command         TEXT,
+      args            TEXT    NOT NULL DEFAULT '[]',
+      env             TEXT    NOT NULL DEFAULT '{}',
+      url             TEXT,
+      auth_header     TEXT,
+      enabled_global  INTEGER NOT NULL DEFAULT 1,
+      tools_cache     TEXT    NOT NULL DEFAULT '[]',
+      created_at      INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+      updated_at      INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS workspace_mcp_state (
+      workspace_id   TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+      mcp_server_id  TEXT NOT NULL REFERENCES mcp_servers(id) ON DELETE CASCADE,
+      enabled        INTEGER NOT NULL DEFAULT 0,
+      updated_at     INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+      PRIMARY KEY (workspace_id, mcp_server_id)
+    );
+
+    INSERT OR IGNORE INTO schema_version (version, description)
+      VALUES (7, 'MCP registry + workspace MCP state');
+  `);
+}
+
+// ── MCP registry CRUD ─────────────────────────────────────────────────────────
+
+function rowToMcpServer(r: Record<string, unknown>): McpServer {
+  return {
+    id:            r.id as string,
+    name:          r.name as string,
+    description:   r.description as string,
+    transport:     r.transport as McpServer['transport'],
+    command:       (r.command as string | null) ?? undefined,
+    args:          JSON.parse(r.args as string || '[]') as string[],
+    env:           JSON.parse(r.env as string || '{}') as Record<string, string>,
+    url:           (r.url as string | null) ?? undefined,
+    authHeader:    (r.auth_header as string | null) ?? undefined,
+    enabledGlobal: (r.enabled_global as number) === 1,
+    toolsCache:    JSON.parse(r.tools_cache as string || '[]') as McpToolInfo[],
+    createdAt:     Number(r.created_at),
+    updatedAt:     Number(r.updated_at),
+  };
+}
+
+export function getMcpRegistry(): McpServer[] {
+  const rows = db.prepare(
+    'SELECT * FROM mcp_servers ORDER BY created_at ASC'
+  ).all() as Array<Record<string, unknown>>;
+  return rows.map(rowToMcpServer);
+}
+
+export function upsertMcpServer(server: McpServer): void {
+  db.prepare(`
+    INSERT INTO mcp_servers
+      (id, name, description, transport, command, args, env, url, auth_header, enabled_global, tools_cache)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      name           = excluded.name,
+      description    = excluded.description,
+      transport      = excluded.transport,
+      command        = excluded.command,
+      args           = excluded.args,
+      env            = excluded.env,
+      url            = excluded.url,
+      auth_header    = excluded.auth_header,
+      enabled_global = excluded.enabled_global,
+      tools_cache    = excluded.tools_cache,
+      updated_at     = strftime('%s','now')
+  `).run(
+    server.id,
+    server.name,
+    server.description,
+    server.transport,
+    server.command ?? null,
+    JSON.stringify(server.args),
+    JSON.stringify(server.env),
+    server.url ?? null,
+    server.authHeader ?? null,
+    server.enabledGlobal ? 1 : 0,
+    JSON.stringify(server.toolsCache),
+  );
+}
+
+export function deleteMcpServer(id: string): void {
+  db.prepare('DELETE FROM mcp_servers WHERE id = ?').run(id);
+}
+
+export function mergeImportMcp(servers: McpServer[]): { added: number; skipped: number } {
+  let added = 0;
+  let skipped = 0;
+  const stmt = db.prepare(`
+    INSERT OR IGNORE INTO mcp_servers
+      (id, name, description, transport, command, args, env, url, auth_header, enabled_global, tools_cache)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  for (const s of servers) {
+    const result = stmt.run(
+      s.id, s.name, s.description, s.transport,
+      s.command ?? null, JSON.stringify(s.args ?? []), JSON.stringify(s.env ?? {}),
+      s.url ?? null, s.authHeader ?? null, s.enabledGlobal ? 1 : 0, JSON.stringify(s.toolsCache ?? []),
+    );
+    if ((result.changes ?? 0) > 0) added++; else skipped++;
+  }
+  return { added, skipped };
+}
+
+export function cacheMcpTools(serverId: string, tools: McpToolInfo[]): void {
+  db.prepare(
+    `UPDATE mcp_servers SET tools_cache = ?, updated_at = strftime('%s','now') WHERE id = ?`
+  ).run(JSON.stringify(tools), serverId);
+}
+
+// ── Workspace MCP state ───────────────────────────────────────────────────────
+
+export function getWorkspaceMcpState(workspaceId: string): Record<string, boolean> {
+  const rows = db.prepare(
+    'SELECT mcp_server_id, enabled FROM workspace_mcp_state WHERE workspace_id = ?'
+  ).all(workspaceId) as Array<{ mcp_server_id: string; enabled: number }>;
+  const result: Record<string, boolean> = {};
+  for (const r of rows) {
+    result[r.mcp_server_id] = r.enabled === 1;
+  }
+  return result;
+}
+
+export function setWorkspaceMcpEnabled(workspaceId: string, mcpId: string, enabled: boolean): void {
+  db.prepare(`
+    INSERT INTO workspace_mcp_state (workspace_id, mcp_server_id, enabled)
+    VALUES (?, ?, ?)
+    ON CONFLICT(workspace_id, mcp_server_id) DO UPDATE SET
+      enabled    = excluded.enabled,
+      updated_at = strftime('%s','now')
+  `).run(workspaceId, mcpId, enabled ? 1 : 0);
 }

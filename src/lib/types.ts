@@ -73,6 +73,7 @@ export interface RoutingDecision {
   signals: RouterSignals;
   ranked: RankedModel[];
   connectorCheck?: ConnectorDecision;
+  mcpCheck?: McpDecision;
 }
 
 export interface TokenUsage {
@@ -155,6 +156,8 @@ export interface AppSettings {
   crawlSummaryTokenBudget: number;
   classifierModelId: string;
   routingRules: RoutingRule[];
+  mcpEnabled: boolean;
+  mcpSelection: 'auto' | 'manual' | 'hybrid';
 }
 
 // ── Routing rule types ───────────────────────────────────────────────────────
@@ -186,7 +189,7 @@ export interface RoutingRule {
   targetModelId: string;
 }
 
-export type StreamPhase = 'idle' | 'classifying' | 'routing' | 'crawling' | 'streaming' | 'done';
+export type StreamPhase = 'idle' | 'classifying' | 'routing' | 'crawling' | 'tool-calling' | 'streaming' | 'done';
 
 // ── Connector types ─────────────────────────────────────────────────────────
 
@@ -280,6 +283,67 @@ export interface LLMApi {
   getProxyLogs: (limit?: number) => Promise<ProxyRequestLog[]>;
   getProxyMonthlyUsage: () => Promise<ProxyMonthlyUsage[]>;
   onProxyEvent: (cb: (event: ProxyEvent) => void) => () => void;
+  // MCP registry CRUD
+  getMcpRegistry: () => Promise<McpServer[]>;
+  saveMcpServer: (server: McpServer) => Promise<{ ok: boolean; error?: string }>;
+  deleteMcpServer: (id: string) => Promise<void>;
+  testMcpServer: (id: string) => Promise<{ ok: boolean; toolCount?: number; error?: string }>;
+  // MCP export / import
+  exportMcpRegistry: () => Promise<{ ok: boolean; filePath?: string; error?: string }>;
+  importMcpRegistry: () => Promise<{ ok: boolean; added: number; skipped: number; error?: string }>;
+  // MCP live status & tools
+  listMcpStatus: () => Promise<Array<{ id: string; status: McpServerStatus; toolCount: number }>>;
+  listMcpTools: (id: string) => Promise<McpToolInfo[]>;
+  // MCP per-workspace enablement
+  getWorkspaceMcpState: (workspaceId: string) => Promise<Record<string, boolean>>;
+  setWorkspaceMcpEnabled: (workspaceId: string, mcpId: string, enabled: boolean) => Promise<void>;
+  // MCP runtime tool call
+  mcpCallTool: (req: { serverId: string; tool: string; args: Record<string, unknown> }) => Promise<{ ok: boolean; result?: unknown; error?: string }>;
+  // MCP events (main → renderer)
+  onMcpEvent: (cb: (e: McpEvent) => void) => () => void;
+}
+
+// ── MCP types ───────────────────────────────────────────────────────────────
+
+export type McpTransport = 'stdio' | 'http';
+export type McpServerStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
+
+export interface McpToolInfo {
+  name: string;
+  description?: string;
+  inputSchema?: unknown;
+}
+
+export interface McpServer {
+  id: string;
+  name: string;
+  description: string;
+  transport: McpTransport;
+  command?: string;
+  args: string[];
+  env: Record<string, string>;
+  url?: string;
+  authHeader?: string;
+  enabledGlobal: boolean;
+  toolsCache: McpToolInfo[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface McpDecision {
+  selectedServers: string[];
+  confidence: number;
+  reasons: string[];
+}
+
+export interface McpEvent {
+  type: 'status-change' | 'tool-call' | 'tool-result' | 'error';
+  serverId: string;
+  status?: McpServerStatus;
+  tool?: string;
+  result?: unknown;
+  error?: string;
+  timestamp: number;
 }
 
 // ── Proxy Gateway types ─────────────────────────────────────────────────────

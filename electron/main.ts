@@ -22,13 +22,20 @@ import {
   listProxyEndpoints, saveProxyEndpoint, deleteProxyEndpoint,
   getProxyGlobalEnabled, setProxyGlobalEnabled,
   getProxyLogs, getProxyMonthlyUsage,
+  getMcpRegistry, upsertMcpServer, deleteMcpServer, mergeImportMcp,
+  getWorkspaceMcpState, setWorkspaceMcpEnabled,
 } from './db';
+
+import {
+  connectServer, disconnectServer, connectAll, getStatus, listTools, callTool,
+  testConnection as mcpTestConnection, setMcpEventEmitter, teardownAll,
+} from './mcp/manager';
 
 import {
   startEndpoint, stopEndpoint, stopAllEndpoints, setEventEmitter,
 } from './proxy/server';
 
-import type { ProxyEndpoint, ProxyEvent } from '../src/lib/types';
+import type { ProxyEndpoint, ProxyEvent, McpServer, McpEvent } from '../src/lib/types';
 
 import { runConnector } from './connectors/index';
 
@@ -59,6 +66,7 @@ app.setPath('cache', cacheDir);
 app.on('before-quit', () => {
   cancelStream('all');
   stopAllEndpoints();
+  teardownAll().catch(() => {});
 });
 
 // ─────────────────────────────────────────────────────────────
@@ -124,6 +132,16 @@ app.whenReady().then(async () => {
   setEventEmitter((e: ProxyEvent) => {
     mainWindow?.webContents.send('proxy-event', e);
   });
+
+  // Wire MCP event emitter
+  setMcpEventEmitter((e: McpEvent) => {
+    mainWindow?.webContents.send('mcp-event', e);
+  });
+
+  // Auto-connect enabled MCP servers on startup (requires mainWindow for stdio dialogs)
+  if (mainWindow) {
+    connectAll(getMcpRegistry(), mainWindow).catch(() => {});
+  }
 
   // Auto-start proxy endpoints that were enabled before app closed
   if (getProxyGlobalEnabled()) {
@@ -685,3 +703,83 @@ ipcMain.handle('proxy-delete-endpoint', (_e, id: string) => {
 ipcMain.handle('proxy-get-logs', (_e, limit?: number) => getProxyLogs(limit));
 
 ipcMain.handle('proxy-get-monthly-usage', () => getProxyMonthlyUsage());
+
+// ─────────────────────────────────────────────────────────────
+// MCP IPC
+// ─────────────────────────────────────────────────────────────
+
+ipcMain.handle('mcp-get-registry', () => getMcpRegistry());
+
+ipcMain.handle('mcp-save-server', async (_e, server: McpServer) => {
+  try {
+    upsertMcpServer(server);
+    if (server.enabledGlobal && mainWindow) {
+      await connectServer(server, mainWindow);
+    } else {
+      await disconnectServer(server.id);
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: (err as Error).message };
+  }
+});
+
+ipcMain.handle('mcp-delete-server', async (_e, id: string) => {
+  await disconnectServer(id);
+  deleteMcpServer(id);
+});
+
+ipcMain.handle('mcp-test-server', async (_e, id: string) => {
+  const servers = getMcpRegistry();
+  const server = servers.find((s) => s.id === id);
+  if (!server) return { ok: false, error: 'Server not found' };
+  return mcpTestConnection(server);
+});
+
+ipcMain.handle('mcp-export-registry', async () => {
+  if (!mainWindow) return { ok: false, error: 'No window' };
+  const servers = getMcpRegistry();
+  // Redact secrets by default (SEC-004)
+  const redacted = servers.map((s) => ({ ...s, authHeader: s.authHeader ? '[REDACTED]' : undefined, env: {} }));
+  const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
+    defaultPath: 'mcp-registry.json',
+    filters: [{ name: 'JSON', extensions: ['json'] }],
+  });
+  if (canceled || !filePath) return { ok: false };
+  try {
+    await fs.writeFile(filePath, JSON.stringify(redacted, null, 2), 'utf-8');
+    return { ok: true, filePath };
+  } catch (err) {
+    return { ok: false, error: (err as Error).message };
+  }
+});
+
+ipcMain.handle('mcp-import-registry', async () => {
+  if (!mainWindow) return { ok: false, added: 0, skipped: 0, error: 'No window' };
+  const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+    filters: [{ name: 'JSON', extensions: ['json'] }],
+    properties: ['openFile'],
+  });
+  if (canceled || !filePaths[0]) return { ok: false, added: 0, skipped: 0 };
+  try {
+    const raw = await fs.readFile(filePaths[0], 'utf-8');
+    const servers = JSON.parse(raw) as McpServer[];
+    const result = mergeImportMcp(servers);
+    return { ok: true, ...result };
+  } catch (err) {
+    return { ok: false, added: 0, skipped: 0, error: (err as Error).message };
+  }
+});
+
+ipcMain.handle('mcp-list-status', () => getStatus());
+
+ipcMain.handle('mcp-list-tools', (_e, id: string) => listTools(id));
+
+ipcMain.handle('mcp-get-workspace-state', (_e, workspaceId: string) =>
+  getWorkspaceMcpState(workspaceId));
+
+ipcMain.handle('mcp-set-workspace-enabled', (_e, workspaceId: string, mcpId: string, enabled: boolean) =>
+  setWorkspaceMcpEnabled(workspaceId, mcpId, enabled));
+
+ipcMain.handle('mcp-call-tool', (_e, req: { serverId: string; tool: string; args: Record<string, unknown> }) =>
+  callTool(req.serverId, req.tool, req.args));

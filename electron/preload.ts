@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { LLMApi, StreamRequest, AppSettings, TokenUsage, Workspace, ModelDef, ConnectorConfig, ConnectorRequest, WorkspaceFile, ProxyEndpoint, ProxyEvent } from '../src/lib/types';
+import type { LLMApi, StreamRequest, AppSettings, TokenUsage, Workspace, ModelDef, ConnectorConfig, ConnectorRequest, WorkspaceFile, ProxyEndpoint, ProxyEvent, McpServer, McpEvent } from '../src/lib/types';
 
 const api: LLMApi = {
   streamChat: (req: StreamRequest) => ipcRenderer.invoke('stream-chat', req),
@@ -89,6 +89,37 @@ const api: LLMApi = {
     const handler = (_: Electron.IpcRendererEvent, e: ProxyEvent) => cb(e);
     ipcRenderer.on('proxy-event', handler);
     return () => ipcRenderer.removeListener('proxy-event', handler);
+  },
+
+  // MCP registry CRUD
+  getMcpRegistry: () => ipcRenderer.invoke('mcp-get-registry'),
+  saveMcpServer: (server: McpServer) => ipcRenderer.invoke('mcp-save-server', server),
+  deleteMcpServer: (id: string) => ipcRenderer.invoke('mcp-delete-server', id),
+  testMcpServer: (id: string) => ipcRenderer.invoke('mcp-test-server', id),
+
+  // MCP export / import
+  exportMcpRegistry: () => ipcRenderer.invoke('mcp-export-registry'),
+  importMcpRegistry: () => ipcRenderer.invoke('mcp-import-registry'),
+
+  // MCP live status & tools
+  listMcpStatus: () => ipcRenderer.invoke('mcp-list-status'),
+  listMcpTools: (id: string) => ipcRenderer.invoke('mcp-list-tools', id),
+
+  // MCP per-workspace enablement
+  getWorkspaceMcpState: (workspaceId: string) =>
+    ipcRenderer.invoke('mcp-get-workspace-state', workspaceId),
+  setWorkspaceMcpEnabled: (workspaceId: string, mcpId: string, enabled: boolean) =>
+    ipcRenderer.invoke('mcp-set-workspace-enabled', workspaceId, mcpId, enabled),
+
+  // MCP runtime tool call
+  mcpCallTool: (req: { serverId: string; tool: string; args: Record<string, unknown> }) =>
+    ipcRenderer.invoke('mcp-call-tool', req),
+
+  // MCP events (main → renderer)
+  onMcpEvent: (cb: (e: McpEvent) => void) => {
+    const handler = (_: Electron.IpcRendererEvent, e: McpEvent) => cb(e);
+    ipcRenderer.on('mcp-event', handler);
+    return () => ipcRenderer.removeListener('mcp-event', handler);
   },
 };
 
