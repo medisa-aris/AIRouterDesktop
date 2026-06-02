@@ -5,7 +5,7 @@ import { promises as fs } from 'fs';
 
 import {
   getApiKeyRaw, getAllSettings, listModels, saveMessage, appendUsage, calcModelCost,
-  listWorkspaceFiles, listWorkspaces,
+  listWorkspaceFiles, listWorkspaces, getMessages,
   appendProxyLog,
 } from '../db.js';
 import { resolveSession } from './session.js';
@@ -152,6 +152,12 @@ async function handleRequest(
   const session = resolveSession(ep, sourceIp, req.headers['x-session-id'] as string | undefined);
   const conversationId = session.conversationId!;
 
+  // Inject prior turns from this session's conversation (cap at 20 messages to stay within token budget)
+  const priorMessages = getMessages(conversationId)
+    .slice(-20)
+    .map(m => ({ role: m.role as 'user' | 'assistant', content: m.content }));
+  const messagesWithHistory = [...priorMessages, ...parsed.messages];
+
   // 6. Workspace context injection
   let systemPrompt = parsed.systemPrompt ?? '';
   if (ep.workspaceId) {
@@ -161,10 +167,10 @@ async function handleRequest(
     }
   }
 
-  // 7. Route to best model
+  // 7. Route to best model (use full history for routing context)
   const settings = getAllSettings();
   const models = listModels();
-  const { modelId, reason } = selectModelForProxy(parsed.messages, settings, models);
+  const { modelId, reason } = selectModelForProxy(messagesWithHistory, settings, models);
 
   emitEvent({ id: logId, type: 'routing', endpointId: ep.id, dialect: ep.dialect, sourceLabel: sourceIp, sessionId: session.id, selectedModel: modelId, routingReason: reason, timestamp: Date.now() });
 
@@ -191,7 +197,7 @@ async function handleRequest(
     id: streamId,
     conversationId,
     modelId,
-    messages: parsed.messages,
+    messages: messagesWithHistory,  // includes conversation history
     systemPrompt: systemPrompt || undefined,
     maxTokens: parsed.maxTokens,
     workspaceId: ep.workspaceId,
