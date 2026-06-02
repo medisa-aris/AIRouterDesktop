@@ -1,20 +1,8 @@
 import React, { useEffect, useState, useCallback } from 'react';
+import Icon from '../Icons';
 import McpTopology from './McpTopology';
 import McpModal from './McpModal';
 import type { McpServer, McpServerStatus, McpEvent } from '../../lib/types';
-
-function StatusDot({ status }: { status: McpServerStatus }) {
-  const color =
-    status === 'connected'  ? '#22c55e' :
-    status === 'connecting' ? '#f59e0b' :
-    status === 'error'      ? '#ef4444' : '#94a3b8';
-  return (
-    <span style={{
-      display: 'inline-block', width: 8, height: 8,
-      borderRadius: '50%', backgroundColor: color, marginRight: 6,
-    }} />
-  );
-}
 
 const McpTab: React.FC = () => {
   const [servers, setServers]     = useState<McpServer[]>([]);
@@ -199,60 +187,106 @@ const McpTab: React.FC = () => {
         )}
       </div>
 
-      {/* Server grid */}
+      {/* Server registry — mirrors AI Config → Model registry table style */}
       {servers.length === 0 ? (
-        <p style={{ color: 'var(--text-sub, #6b7280)', fontSize: 14, textAlign: 'center', padding: '32px 0' }}>
+        <div style={{ color: 'var(--text-tertiary)', fontSize: 13, textAlign: 'center', padding: '32px 0' }}>
           No MCP servers registered yet. Click "+ Add Server" to get started.
-        </p>
+        </div>
       ) : (
-        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
-          <thead>
-            <tr style={{ borderBottom: '1px solid var(--border, #e5e7eb)', textAlign: 'left' }}>
-              <th style={{ padding: '6px 10px', fontWeight: 600 }}>Name</th>
-              <th style={{ padding: '6px 10px', fontWeight: 600 }}>Description</th>
-              <th style={{ padding: '6px 10px', fontWeight: 600 }}>Transport</th>
-              <th style={{ padding: '6px 10px', fontWeight: 600 }}>Status</th>
-              <th style={{ padding: '6px 10px', fontWeight: 600 }}>Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {servers.map((s) => {
-              const status = statusMap[s.id] ?? (s.enabledGlobal ? 'disconnected' : 'disconnected');
-              return (
-                <tr key={s.id} style={{ borderBottom: '1px solid var(--border, #e5e7eb)' }}>
-                  <td style={{ padding: '8px 10px', fontWeight: 500 }}>{s.name}</td>
-                  <td style={{ padding: '8px 10px', color: 'var(--text-sub, #6b7280)', maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {s.description || '—'}
-                  </td>
-                  <td style={{ padding: '8px 10px' }}>
-                    <span className="pill" style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                      {s.transport}
-                    </span>
-                  </td>
-                  <td style={{ padding: '8px 10px' }}>
-                    <StatusDot status={status} />
+        <div className="registry">
+          {/* Header */}
+          <div className="reg-head" style={{ gridTemplateColumns: '2fr 1.8fr 0.7fr 1fr 0.5fr 0.9fr' }}>
+            <span>Server</span>
+            <span>Description</span>
+            <span>Transport</span>
+            <span>Status</span>
+            <span>Enabled</span>
+            <span>Actions</span>
+          </div>
+
+          {/* Rows */}
+          {servers.map((s) => {
+            const status = statusMap[s.id] ?? 'disconnected';
+            const statusColor =
+              status === 'connected'  ? '#22c55e' :
+              status === 'connecting' ? '#f59e0b' :
+              status === 'error'      ? 'var(--critical)' : 'var(--text-tertiary)';
+            const transportColor = s.transport === 'stdio' ? 'var(--m-ollama, #75AC4F)' : 'var(--accent)';
+            return (
+              <div
+                key={s.id}
+                className="reg-row"
+                style={{ gridTemplateColumns: '2fr 1.8fr 0.7fr 1fr 0.5fr 0.9fr' }}
+              >
+                {/* Server name with transport-colored dot */}
+                <span className="reg-name">
+                  <span className="mdot" style={{ background: transportColor }} />
+                  {s.name}
+                </span>
+
+                {/* Description */}
+                <span
+                  className="reg-prov"
+                  style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                  title={s.description}
+                >
+                  {s.description || '—'}
+                </span>
+
+                {/* Transport badge */}
+                <span>
+                  <span className="pill" style={{ fontSize: 10.5, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                    {s.transport}
+                  </span>
+                </span>
+
+                {/* Status with colored dot */}
+                <span style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5 }}>
+                  <span style={{ width: 7, height: 7, borderRadius: '50%', background: statusColor, flexShrink: 0 }} />
+                  <span style={{ color: status === 'error' ? 'var(--critical)' : 'var(--text-secondary)' }}>
                     {status}
-                  </td>
-                  <td style={{ padding: '8px 10px' }}>
-                    <div style={{ display: 'flex', gap: 4 }}>
-                      <div
-                        className={'toggle' + (s.enabledGlobal ? ' on' : '')}
-                        onClick={() => handleToggleGlobal(s)}
-                        role="switch"
-                        aria-checked={s.enabledGlobal}
-                        title={s.enabledGlobal ? 'Disable' : 'Enable'}
-                        style={{ transform: 'scale(0.85)' }}
-                      />
-                      <button className="btn subtle" style={{ fontSize: 11 }} onClick={() => setEditTarget(s)}>Edit</button>
-                      <button className="btn subtle" style={{ fontSize: 11 }} onClick={() => handleTest(s.id)}>Test</button>
-                      <button className="btn subtle" style={{ fontSize: 11, color: 'var(--critical, #c42b1c)' }} onClick={() => handleDelete(s.id)}>Delete</button>
-                    </div>
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+                  </span>
+                </span>
+
+                {/* Enable/disable toggle */}
+                <span>
+                  <div
+                    className={'toggle' + (s.enabledGlobal ? ' on' : '')}
+                    onClick={() => handleToggleGlobal(s)}
+                    role="switch"
+                    aria-checked={s.enabledGlobal}
+                    title={s.enabledGlobal ? 'Disable globally' : 'Enable globally'}
+                  />
+                </span>
+
+                {/* Actions */}
+                <span className="reg-actions">
+                  <button
+                    className="reg-btn"
+                    title="Edit server"
+                    onClick={() => setEditTarget(s)}
+                  >
+                    <Icon name="edit" size={13} />
+                  </button>
+                  <button
+                    className="reg-btn"
+                    title="Test connection"
+                    onClick={() => handleTest(s.id)}
+                  >
+                    <Icon name="plug" size={13} />
+                  </button>
+                  <button
+                    className="reg-btn del"
+                    title="Delete server"
+                    onClick={() => handleDelete(s.id)}
+                  >
+                    <Icon name="trash" size={13} />
+                  </button>
+                </span>
+              </div>
+            );
+          })}
+        </div>
       )}
 
       {editTarget !== null && (
