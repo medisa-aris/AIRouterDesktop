@@ -102,9 +102,9 @@ const McpTab: React.FC = () => {
       {/* Header row */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
         <h2 style={{ margin: 0, flex: 1, fontSize: 16, fontWeight: 600 }}>MCP Servers</h2>
-        <button className="btn-secondary" style={{ fontSize: 12 }} onClick={handleImport}>Import</button>
-        <button className="btn-secondary" style={{ fontSize: 12 }} onClick={handleExport}>Export</button>
-        <button className="btn-primary" style={{ fontSize: 12 }} onClick={() => setEditTarget('new')}>+ Add Server</button>
+        <button className="btn subtle" style={{ fontSize: 12 }} onClick={handleImport}>Import</button>
+        <button className="btn subtle" style={{ fontSize: 12 }} onClick={handleExport}>Export</button>
+        <button className="btn accent" style={{ fontSize: 12 }} onClick={() => setEditTarget('new')}>+ Add Server</button>
       </div>
 
       {toast && (
@@ -116,7 +116,7 @@ const McpTab: React.FC = () => {
       {/* Topology viz */}
       <div style={{ marginBottom: 12 }}>
         <button
-          className="btn-ghost"
+          className="btn subtle"
           style={{ fontSize: 12, marginBottom: 6 }}
           onClick={() => setCollapsed((v) => !v)}
         >
@@ -173,9 +173,9 @@ const McpTab: React.FC = () => {
                         title={s.enabledGlobal ? 'Disable' : 'Enable'}
                         style={{ transform: 'scale(0.85)' }}
                       />
-                      <button className="btn-ghost" style={{ fontSize: 11 }} onClick={() => setEditTarget(s)}>Edit</button>
-                      <button className="btn-ghost" style={{ fontSize: 11 }} onClick={() => handleTest(s.id)}>Test</button>
-                      <button className="btn-ghost" style={{ fontSize: 11, color: 'var(--danger, #e53e3e)' }} onClick={() => handleDelete(s.id)}>Delete</button>
+                      <button className="btn subtle" style={{ fontSize: 11 }} onClick={() => setEditTarget(s)}>Edit</button>
+                      <button className="btn subtle" style={{ fontSize: 11 }} onClick={() => handleTest(s.id)}>Test</button>
+                      <button className="btn subtle" style={{ fontSize: 11, color: 'var(--critical, #c42b1c)' }} onClick={() => handleDelete(s.id)}>Delete</button>
                     </div>
                   </td>
                 </tr>

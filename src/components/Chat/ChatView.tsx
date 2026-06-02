@@ -1230,13 +1230,12 @@ const ChatView: React.FC<ChatViewProps> = ({
               {/* Attach button — gray+disabled when no workspace, accent when workspace active */}
               <div style={{ position: 'relative', flex: '0 0 auto' }}>
                 <button
-                  className={'btn-icon' + (activeWorkspace ? (attachPanelOpen ? ' active' : '') : '')}
+                  className={'btn icon' + (activeWorkspace ? (attachPanelOpen ? ' accent' : ' accent') : ' subtle')}
                   title={activeWorkspace ? 'Attach workspace files' : 'Select a workspace to attach files'}
                   disabled={!activeWorkspace}
                   onClick={() => { setAttachPanelOpen(v => !v); setAttachUploadError(''); }}
-                  style={{ width: 28, height: 28 }}
                 >
-                  <Icon name="attach" size={16} />
+                  <Icon name="attach" />
                 </button>
                 {/* Badge: number of enabled files */}
                 {activeWorkspace && wsFiles.filter(f => f.enabled).length > 0 && (
@@ -1254,14 +1253,13 @@ const ChatView: React.FC<ChatViewProps> = ({
                 )}
               </div>
 
-              {/* MCP "+" button */}
-              {mcpServers.length > 0 && (
-                <div style={{ position: 'relative', flex: '0 0 auto' }}>
+              {/* MCP "+" button — always shown; popover shows empty state if no servers */}
+              <div style={{ position: 'relative', flex: '0 0 auto' }}>
                   <button
-                    className={'btn-icon' + (mcpPopoverOpen ? ' active' : '')}
-                    title="Toggle MCP servers for this conversation"
+                    className={'btn icon' + (mcpPopoverOpen ? ' accent' : ' subtle')}
+                    title="MCP servers for this conversation"
                     onClick={() => setMcpPopoverOpen((v) => !v)}
-                    style={{ width: 28, height: 28, fontSize: 14, fontWeight: 700 }}
+                    style={{ fontSize: 13 }}
                   >
                     ⚡
                   </button>
@@ -1292,6 +1290,11 @@ const ChatView: React.FC<ChatViewProps> = ({
                         </button>
                       </div>
                       <div className="attach-panel-body" style={{ padding: '4px 0' }}>
+                        {mcpServers.length === 0 && (
+                          <p style={{ padding: '10px 14px', fontSize: 12, color: 'var(--text-tertiary)', margin: 0 }}>
+                            No MCP servers configured. Add them in Configuration → MCP.
+                          </p>
+                        )}
                         {mcpServers.map((s) => {
                           const enabled = mcpConvOverride[s.id] ?? mcpWorkspaceState[s.id] ?? false;
                           const status = mcpStatusMap[s.id] ?? 'disconnected';
@@ -1316,7 +1319,6 @@ const ChatView: React.FC<ChatViewProps> = ({
                     </div>
                   )}
                 </div>
-              )}
 
               <textarea
                 ref={composerRef}

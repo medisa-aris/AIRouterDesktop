@@ -97,7 +97,7 @@ const McpModal: React.FC<Props> = ({ server, onSave, onClose }) => {
       <div className="model-form-card" style={{ maxWidth: 560 }} onClick={(e) => e.stopPropagation()}>
         <div className="model-form-head">
           <h2>{isNew ? 'Add MCP Server' : 'Edit MCP Server'}</h2>
-          <button className="btn-icon" onClick={onClose}>✕</button>
+          <button className="btn subtle btn icon" onClick={onClose}>✕</button>
         </div>
 
         <div className="model-form-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -211,13 +211,13 @@ const McpModal: React.FC<Props> = ({ server, onSave, onClose }) => {
 
         <div className="model-form-foot" style={{ display: 'flex', gap: 8 }}>
           {!isNew && (
-            <button className="btn-secondary" onClick={handleTest} disabled={testing}>
+            <button className="btn subtle" onClick={handleTest} disabled={testing}>
               {testing ? 'Testing…' : 'Test Connection'}
             </button>
           )}
           <div style={{ flex: 1 }} />
-          <button className="btn-secondary" onClick={onClose}>Cancel</button>
-          <button className="btn-primary" onClick={handleSave} disabled={saving}>
+          <button className="btn" onClick={onClose}>Cancel</button>
+          <button className="btn accent" onClick={handleSave} disabled={saving}>
             {saving ? 'Saving…' : isNew ? 'Add Server' : 'Save'}
           </button>
         </div>
