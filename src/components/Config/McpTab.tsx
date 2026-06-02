@@ -53,14 +53,14 @@ const McpTab: React.FC = () => {
   const handleSaved = async () => {
     setEditTarget(null);
     await loadData();
-    showToast('Server saved.');
+    showToast('✅ Server saved.');
   };
 
   const handleDelete = async (id: string) => {
     if (!confirm('Delete this MCP server?')) return;
     await window.llmApi?.deleteMcpServer?.(id);
     await loadData();
-    showToast('Server deleted.');
+    showToast('✅ Server deleted.');
   };
 
   const handleToggleGlobal = async (server: McpServer) => {
@@ -76,7 +76,7 @@ const McpTab: React.FC = () => {
       showToast(`✅ Connected — ${res.toolCount ?? 0} tool(s) discovered.`);
       setStatusMap((prev) => ({ ...prev, [id]: 'connected' }));
     } else {
-      showToast(`❌ ${res.error ?? 'Connection failed'}`);
+      showToast(`❌ Connection failed${res.error ? ': ' + res.error : ''}`);
       setStatusMap((prev) => ({ ...prev, [id]: 'error' }));
     }
   };
@@ -88,7 +88,8 @@ const McpTab: React.FC = () => {
       // Electron path
       const res = await window.llmApi.exportMcpRegistry();
       if (res.ok) showToast(`✅ Exported to ${res.filePath ?? 'file'}`);
-      else showToast(`❌ Export failed${res.error ? ': ' + res.error : ''}`);
+      else if (res.error) showToast(`❌ Export failed: ${res.error}`);
+      // ok:false with no error = user canceled the dialog — silently ignore
     } else {
       // Browser fallback — download via <a> tag
       const redacted = servers.map((s) => ({ ...s, authHeader: s.authHeader ? '[REDACTED]' : undefined, env: {} }));
@@ -163,16 +164,24 @@ const McpTab: React.FC = () => {
       <div style={{ padding: '0 28px' }}>
 
       {/* Toast notification */}
-      {toast && (
-        <div style={{
-          padding: '9px 14px', borderRadius: 7, marginBottom: 14, fontSize: 13,
-          background: toast.startsWith('✅') ? 'color-mix(in oklch, #107c41 10%, var(--card))' : 'color-mix(in oklch, var(--critical, #c42b1c) 10%, var(--card))',
-          border: `1px solid ${toast.startsWith('✅') ? '#107c41' : 'var(--critical, #c42b1c)'}33`,
-          color: toast.startsWith('✅') ? '#107c41' : 'var(--critical, #c42b1c)',
-        }}>
-          {toast}
-        </div>
-      )}
+      {toast && (() => {
+        const isSuccess = toast.startsWith('✅');
+        const isError   = toast.startsWith('❌');
+        const bg    = isSuccess ? 'color-mix(in oklch, #107c41 10%, var(--card))'
+                    : isError   ? 'color-mix(in oklch, var(--critical, #c42b1c) 10%, var(--card))'
+                    :             'var(--card)';
+        const border = isSuccess ? '#107c4133'
+                     : isError   ? 'var(--critical, #c42b1c)33'
+                     :             'var(--divider)';
+        const color  = isSuccess ? '#107c41'
+                     : isError   ? 'var(--critical, #c42b1c)'
+                     :             'var(--text-secondary)';
+        return (
+          <div style={{ padding: '9px 14px', borderRadius: 7, marginBottom: 14, fontSize: 13, background: bg, border: `1px solid ${border}`, color }}>
+            {toast}
+          </div>
+        );
+      })()}
 
       {/* Topology viz */}
       <div style={{ marginBottom: 16 }}>
