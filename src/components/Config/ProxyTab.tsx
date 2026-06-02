@@ -142,16 +142,27 @@ const ProxyTab: React.FC<Props> = ({ workspaces }) => {
       setError('Port must be between 1024 and 65535.');
       return;
     }
+    // Auth validation: if useAuth is on for a NEW endpoint, a token must be generated first
+    if (form.useAuth && !tokenHash && !editingId) {
+      setError('Click "Generate Token" to create a bearer token before saving.');
+      return;
+    }
     setSaving(true);
     setError('');
     try {
+      // For existing endpoints: preserve old hash if user didn't regenerate
+      const existingEp = endpoints.find(e => e.id === form.id);
+      const authTokenHash = form.useAuth
+        ? (tokenHash || existingEp?.authTokenHash || undefined)
+        : undefined;
+
       const ep: ProxyEndpoint = {
         id: form.id,
         name: form.name || `${DIALECT_DEFAULTS[form.dialect].label} :${port}`,
         dialect: form.dialect,
         port,
         enabled: true,
-        authTokenHash: form.useAuth ? (tokenHash || undefined) : undefined,
+        authTokenHash,
         workspaceId: form.workspaceId || undefined,
         sessionTtlMin: parseInt(form.sessionTtlMin, 10) || 30,
       };
@@ -167,8 +178,14 @@ const ProxyTab: React.FC<Props> = ({ workspaces }) => {
   };
 
   const handleDelete = async (id: string) => {
-    await window.llmApi.deleteProxyEndpoint(id);
-    await load();
+    const ep = endpoints.find(e => e.id === id);
+    if (!window.confirm(`Delete endpoint "${ep?.name ?? id}"? This will stop the proxy server on that port.`)) return;
+    try {
+      await window.llmApi.deleteProxyEndpoint(id);
+      await load();
+    } catch (e) {
+      setError(String(e));
+    }
   };
 
   if (loading) return <div className="page-scroll" style={{ padding: 24 }}><span className="text-tertiary">Loading…</span></div>;
@@ -200,7 +217,7 @@ const ProxyTab: React.FC<Props> = ({ workspaces }) => {
       <div style={{ marginTop: 20 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
           <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-secondary)' }}>Endpoints</span>
-          <button className="pill" onClick={() => openForm()} style={{ cursor: 'pointer', fontSize: 12, padding: '3px 12px' }}>
+          <button className="btn accent" onClick={() => openForm()} style={{ fontSize: 12 }}>
             + Add Endpoint
           </button>
         </div>
@@ -247,112 +264,119 @@ const ProxyTab: React.FC<Props> = ({ workspaces }) => {
         </div>
       )}
 
-      {/* Endpoint form modal */}
+      {/* Endpoint form modal — uses app model-form design system */}
       {showForm && (
-        <div className="proxy-form-overlay" onClick={e => { if (e.target === e.currentTarget) setShowForm(false); }}>
-          <div className="proxy-form-card">
-            <h3>{editingId ? 'Edit Endpoint' : 'Add Endpoint'}</h3>
+        <div className="model-form-overlay" onClick={e => { if (e.target === e.currentTarget) setShowForm(false); }}>
+          <div className="model-form-card" style={{ maxWidth: 520, width: '90vw' }}>
 
-            <div className="proxy-form-row">
-              <label>Dialect</label>
-              <select value={form.dialect} onChange={e => handleFormChange('dialect', e.target.value)}>
-                <option value="openai">OpenAI  (POST /v1/chat/completions)</option>
-                <option value="anthropic">Anthropic  (POST /v1/messages)</option>
-                <option value="ollama">Ollama  (POST /api/chat)</option>
-                <option value="kimi">Kimi / Moonshot  (POST /v1/chat/completions)</option>
-              </select>
+            <div className="model-form-head">
+              <span>{editingId ? 'Edit Endpoint' : 'Add Endpoint'}</span>
+              <button className="btn subtle btn-icon" onClick={() => setShowForm(false)}>
+                <Icon name="x" size={14} />
+              </button>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-              <div className="proxy-form-row">
-                <label>Port</label>
-                <input type="number" min={1024} max={65535} value={form.port}
-                  onChange={e => handleFormChange('port', e.target.value)} />
+            <div className="model-form-body">
+
+              {error && (
+                <div style={{ padding: '8px 12px', background: 'var(--critical-bg)', color: 'var(--critical)', borderRadius: 6, fontSize: 13 }}>
+                  {error}
+                </div>
+              )}
+
+              {/* Dialect */}
+              <div className="mf-field">
+                <div className="mf-label">Dialect — determines the API format clients must use</div>
+                <select className="input" value={form.dialect} onChange={e => handleFormChange('dialect', e.target.value)}>
+                  <option value="openai">OpenAI  (POST /v1/chat/completions)</option>
+                  <option value="anthropic">Anthropic  (POST /v1/messages)</option>
+                  <option value="ollama">Ollama  (POST /api/chat)</option>
+                  <option value="kimi">Kimi / Moonshot  (POST /v1/chat/completions)</option>
+                </select>
               </div>
-              <div className="proxy-form-row">
-                <label>Session TTL (min)</label>
-                <input type="number" min={5} max={480} value={form.sessionTtlMin}
-                  onChange={e => handleFormChange('sessionTtlMin', e.target.value)} />
+
+              {/* Port + TTL row */}
+              <div className="mf-row">
+                <div className="mf-field">
+                  <div className="mf-label">Port  <span style={{ fontWeight: 400, color: 'var(--text-tertiary)' }}>(1024 – 65535)</span></div>
+                  <input className="input" type="number" min={1024} max={65535} value={form.port}
+                    onChange={e => handleFormChange('port', e.target.value)} />
+                </div>
+                <div className="mf-field">
+                  <div className="mf-label">Session TTL <span style={{ fontWeight: 400, color: 'var(--text-tertiary)' }}>(minutes)</span></div>
+                  <input className="input" type="number" min={5} max={480} value={form.sessionTtlMin}
+                    onChange={e => handleFormChange('sessionTtlMin', e.target.value)} />
+                </div>
               </div>
-            </div>
 
-            <div className="proxy-form-row">
-              <label>Name / Description (optional)</label>
-              <input value={form.name} placeholder={`${DIALECT_DEFAULTS[form.dialect].label} :${form.port}`}
-                onChange={e => handleFormChange('name', e.target.value)} />
-            </div>
-
-            <div className="proxy-form-row">
-              <label>Workspace Mapping (optional)</label>
-              <select value={form.workspaceId} onChange={e => handleFormChange('workspaceId', e.target.value)}>
-                <option value="">— None —</option>
-                {workspaces.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}
-              </select>
-              <span className="row-hint">Injects workspace memory and files into every request.</span>
-            </div>
-
-            {/* Auth token */}
-            <div className="setting-row" style={{ gap: 12, alignItems: 'center' }}>
-              <div className="setting-main">
-                <div className="setting-title" style={{ fontSize: 13 }}>Require Bearer Token</div>
-                <div className="setting-desc">Reject requests without a valid token.</div>
+              {/* Name */}
+              <div className="mf-field">
+                <div className="mf-label">Name / label <span style={{ fontWeight: 400, color: 'var(--text-tertiary)' }}>(optional)</span></div>
+                <input className="input" value={form.name}
+                  placeholder={`${DIALECT_DEFAULTS[form.dialect].label} :${form.port}`}
+                  onChange={e => handleFormChange('name', e.target.value)} />
               </div>
-              <Toggle on={form.useAuth} onClick={() => handleFormChange('useAuth', !form.useAuth)} />
-            </div>
 
-            {form.useAuth && (
-              <div className="proxy-form-row">
-                {!generatedToken ? (
-                  <>
-                    <label>Auth Token</label>
-                    {editingId ? (
-                      <button className="pill" style={{ cursor: 'pointer', fontSize: 12, padding: '3px 12px', width: 'fit-content' }}
-                        onClick={generateToken}>
-                        Regenerate Token
+              {/* Workspace */}
+              <div className="mf-field">
+                <div className="mf-label">Workspace mapping <span style={{ fontWeight: 400, color: 'var(--text-tertiary)' }}>(optional)</span></div>
+                <select className="input" value={form.workspaceId} onChange={e => handleFormChange('workspaceId', e.target.value)}>
+                  <option value="">— None —</option>
+                  {workspaces.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}
+                </select>
+                <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginTop: 2 }}>
+                  Injects workspace memory and enabled files into every request via this endpoint.
+                </div>
+              </div>
+
+              {/* Auth token toggle */}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <Toggle on={form.useAuth} onClick={() => handleFormChange('useAuth', !form.useAuth)} />
+                <div>
+                  <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>Require Bearer Token</div>
+                  <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Reject requests without a valid Authorization header.</div>
+                </div>
+              </div>
+
+              {form.useAuth && (
+                <div className="mf-field">
+                  <div className="mf-label">Auth Token</div>
+                  {!generatedToken ? (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                      <button className="btn subtle" onClick={generateToken} style={{ fontSize: 12 }}>
+                        {editingId ? 'Regenerate Token' : 'Generate Token'}
                       </button>
-                    ) : (
-                      <button className="pill" style={{ cursor: 'pointer', fontSize: 12, padding: '3px 12px', width: 'fit-content' }}
-                        onClick={generateToken}>
-                        Generate Token
-                      </button>
-                    )}
-                    {editingId && (
-                      <span className="row-hint">A token is already set. Regenerate to replace it.</span>
-                    )}
-                  </>
-                ) : (
-                  <>
-                    <label style={{ color: 'var(--caution)' }}>
-                      Copy this token — it won't be shown again
-                    </label>
-                    <div className="proxy-token-box">
-                      {generatedToken}
-                      <button className="proxy-token-copy" onClick={copyToken} title="Copy">
-                        <Icon name={tokenCopied ? 'check' : 'copy'} size={13} />
-                      </button>
+                      {editingId && (
+                        <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
+                          A token is already set — regenerate only if you need to replace it.
+                        </span>
+                      )}
                     </div>
-                  </>
-                )}
-              </div>
-            )}
+                  ) : (
+                    <>
+                      <div style={{ fontSize: 11, color: 'var(--caution, #f59e0b)', marginBottom: 4 }}>
+                        ⚠ Copy this token now — it won't be shown again.
+                      </div>
+                      <div className="proxy-token-box">
+                        {generatedToken}
+                        <button className="proxy-token-copy" onClick={copyToken} title="Copy">
+                          <Icon name={tokenCopied ? 'check' : 'copy'} size={13} />
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
 
-            {error && (
-              <div style={{ color: 'var(--critical)', fontSize: 12 }}>{error}</div>
-            )}
+            </div>{/* /model-form-body */}
 
-            <div className="proxy-form-actions">
-              <button className="pill" style={{ cursor: 'pointer' }} onClick={() => setShowForm(false)}>
-                Cancel
-              </button>
-              <button
-                className="pill success"
-                style={{ cursor: 'pointer', background: 'var(--accent)', color: '#fff', borderColor: 'transparent' }}
-                onClick={handleSave}
-                disabled={saving}
-              >
-                {saving ? 'Saving…' : 'Save Endpoint'}
+            <div className="model-form-foot">
+              <button className="btn" onClick={() => setShowForm(false)}>Cancel</button>
+              <button className="btn accent" onClick={handleSave} disabled={saving}>
+                {saving ? 'Saving…' : editingId ? 'Save changes' : 'Add Endpoint'}
               </button>
             </div>
+
           </div>
         </div>
       )}

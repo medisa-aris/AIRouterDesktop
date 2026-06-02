@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect, useCallback } from 'react';
 import Icon from '../Icons';
 import { MODELS } from '../../lib/models';
 import { classify, decideConnectors } from '../../lib/router';
+import { decideMcp } from '../../lib/mcp';
 import type { AppSettings, Conversation, RoutingDecision, StoredMessage } from '../../lib/types';
 
 interface RouteVizViewProps {
@@ -21,6 +22,7 @@ const STAGES = [
   { key: 'analyze',   label: 'Analyze' },
   { key: 'score',     label: 'Score models' },
   { key: 'connector', label: 'Connector check' },
+  { key: 'mcp',       label: 'MCP select' },
   { key: 'dispatch',  label: 'Dispatch' },
   { key: 'respond',   label: 'Respond' },
 ];
@@ -97,10 +99,25 @@ const PipelineViz: React.FC<VizProps> = ({ trace, stage, activeText, tokenData }
                   : '…'}
               </em>
             </div>
+            <div className={'pl-link ' + (stage > 4 ? 'on' : '')} />
+            <div
+              className={'pl-node ' + nodeState(3)}
+              title="Selects relevant MCP servers for this message based on tool/keyword matching"
+            >
+              <Icon name="route" size={18} />
+              <span>MCP</span>
+              <em>
+                {stage > 4
+                  ? (trace.mcpCheck && trace.mcpCheck.selectedServers.length > 0
+                      ? `${trace.mcpCheck.selectedServers.length} server(s)`
+                      : 'none')
+                  : '…'}
+              </em>
+            </div>
           </div>
         </div>
 
-        <div className={'pl-gate ' + (stage > 4 ? 'on' : '')}>
+        <div className={'pl-gate ' + (stage > 5 ? 'on' : '')}>
           <Icon name="route" size={16} /> route
         </div>
 
@@ -108,24 +125,24 @@ const PipelineViz: React.FC<VizProps> = ({ trace, stage, activeText, tokenData }
           <div className="pl-phase-tag">Phase 2 · Serve</div>
           <div className="pl-row">
             <div
-              className={'pl-node ' + nodeState(3)}
+              className={'pl-node ' + nodeState(4)}
               title={`Routed to ${MODELS[top.id].short} via ${MODELS[top.id].api} — ${MODELS[top.id].tier} tier`}
             >
               <span className="mdot" style={{ background: MODELS[top.id].color, width: 12, height: 12 }} />
               <span>{MODELS[top.id].short}</span>
               <em>{MODELS[top.id].api}</em>
             </div>
-            <div className={'pl-link ' + (stage > 5 ? 'on' : '')} />
+            <div className={'pl-link ' + (stage > 6 ? 'on' : '')} />
             <div
-              className={'pl-node respond ' + nodeState(4)}
+              className={'pl-node respond ' + nodeState(5)}
               title="Model response streams back to the client — tokens counted, cost computed"
             >
               <Icon name="check" size={18} />
               <span>Response</span>
-              {stage > 5 && tokenData && (
+              {stage > 6 && tokenData && (
                 <em>{tokenData.tokensIn + tokenData.tokensOut} tok · ${tokenData.costUsd.toFixed(5)}</em>
               )}
-              {stage > 5 && !tokenData && (
+              {stage > 6 && !tokenData && (
                 <em>~{Math.round(activeText.length / 4)} tok est.</em>
               )}
             </div>
@@ -266,7 +283,11 @@ const RouteVizView: React.FC<RouteVizViewProps> = ({ t }) => {
   const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
 
   const traceBase = classify(activeText);
-  const trace: RoutingDecision = { ...traceBase, connectorCheck: decideConnectors(activeText, traceBase) };
+  const trace: RoutingDecision = {
+    ...traceBase,
+    connectorCheck: decideConnectors(activeText, traceBase),
+    mcpCheck: decideMcp(activeText, [], {}, {}),
+  };
 
   // ── Load sessions on mount ───────────────────────────────────────────────
   useEffect(() => {

@@ -19,8 +19,14 @@ export default defineConfig({
             outDir: 'dist-electron',
             minify: false,
             rollupOptions: {
-              // Tell Vite 8 that electron and native node modules are external
-              external: ['electron', 'node:*'],
+              // Externalize electron, all node: built-ins, AND all npm packages.
+              // npm packages (including @modelcontextprotocol/sdk) must NOT be bundled
+              // into the ESM main process — they use CJS require() for native modules.
+              external: [
+                'electron',
+                /^node:/,
+                /^@modelcontextprotocol\//,
+              ],
               output: {
                 format: 'es',
                 entryFileNames: '[name].js'

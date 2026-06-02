@@ -22,13 +22,21 @@ import {
   listProxyEndpoints, saveProxyEndpoint, deleteProxyEndpoint,
   getProxyGlobalEnabled, setProxyGlobalEnabled,
   getProxyLogs, getProxyMonthlyUsage,
+  getMcpRegistry, upsertMcpServer, deleteMcpServer, mergeImportMcp,
+  getWorkspaceMcpState, setWorkspaceMcpEnabled,
 } from './db';
+
+import {
+  connectServer, disconnectServer, connectAll, getStatus, listTools, callTool,
+  testConnection as mcpTestConnection, setMcpEventEmitter, teardownAll,
+} from './mcp/manager';
 
 import {
   startEndpoint, stopEndpoint, stopAllEndpoints, setEventEmitter,
 } from './proxy/server';
 
-import type { ProxyEndpoint, ProxyEvent } from '../src/lib/types';
+import type { ProxyEndpoint, ProxyEvent, McpServer, McpEvent, StreamRequest, McpToolDef } from '../src/lib/types';
+import type { ToolCallChunk } from './providers/base';
 
 import { runConnector } from './connectors/index';
 
@@ -39,7 +47,7 @@ import { streamOllama } from './providers/ollama';
 import { cancelStream } from './providers/base';
 import { summarizeBatch } from './summarize';
 
-import type { StreamRequest, TokenUsage, LLMProviderType, Workspace } from '../src/lib/types';
+import type { TokenUsage, LLMProviderType, Workspace } from '../src/lib/types';
 
 // ─────────────────────────────────────────────────────────────
 // SAFETY / ENV
@@ -59,6 +67,7 @@ app.setPath('cache', cacheDir);
 app.on('before-quit', () => {
   cancelStream('all');
   stopAllEndpoints();
+  teardownAll().catch(() => {});
 });
 
 // ─────────────────────────────────────────────────────────────
@@ -124,6 +133,16 @@ app.whenReady().then(async () => {
   setEventEmitter((e: ProxyEvent) => {
     mainWindow?.webContents.send('proxy-event', e);
   });
+
+  // Wire MCP event emitter
+  setMcpEventEmitter((e: McpEvent) => {
+    mainWindow?.webContents.send('mcp-event', e);
+  });
+
+  // Auto-connect enabled MCP servers on startup (requires mainWindow for stdio dialogs)
+  if (mainWindow) {
+    connectAll(getMcpRegistry(), mainWindow).catch(() => {});
+  }
 
   // Auto-start proxy endpoints that were enabled before app closed
   if (getProxyGlobalEnabled()) {
@@ -287,18 +306,193 @@ ipcMain.handle('set-workspace-memory', async (_e, wsPath: string, content: strin
 // STREAM CHAT ENGINE
 // ─────────────────────────────────────────────────────────────
 
-ipcMain.handle('stream-chat', async (event, req: StreamRequest) => {
-  const providerKey = providerForModel(req.modelId);
+// ── Tool-call loop orchestrator ───────────────────────────────────────────────
+// Streams one turn, handles tool calls, feeds results back, loops up to maxIter.
 
-  const providers: any = {
-    claude: streamClaude,
-    openai: streamOpenAI,
-    kimi: streamKimi,
-    ollama: streamOllama,
+async function runStreamWithToolLoop(
+  event: Electron.IpcMainInvokeEvent,
+  req: StreamRequest,
+  providerKey: string,
+  apiKey: string,
+): Promise<void> {
+  const MAX_ITER = 8;
+  const settings = getAllSettings();
+
+  // Resolve the actual API model ID from the model registry.
+  // This overrides any hardcoded MODEL_MAP inside providers so the user's
+  // configured apiModelId (e.g. 'gpt-5', 'claude-opus-4-5') is always used.
+  const allModels   = listModels();
+  const modelDef    = allModels.find(m => m.id === req.modelId);
+  const apiModelId  = modelDef?.apiModelId ?? req.modelId;
+
+  // Build the bound provider function (Ollama needs baseURL injection)
+  function callProvider(
+    r: StreamRequest & { _claudeMessages?: unknown[]; _openaiMessages?: unknown[] },
+    cb: Parameters<typeof streamClaude>[2],
+  ): Promise<void> {
+    if (providerKey === 'ollama') {
+      const base = (settings.ollamaEndpoint || 'http://localhost:11434').replace(/\/$/, '');
+      return streamOllama(apiKey, r, cb, base);
+    }
+    // Pass apiModelId as modelOverride so providers use the DB value, not MODEL_MAP
+    if (providerKey === 'openai') return streamOpenAI(apiKey, r, cb, undefined, apiModelId);
+    if (providerKey === 'kimi')   return streamKimi(apiKey, r, cb);
+    // For Claude: inject _apiModelId into the request
+    return streamClaude(apiKey, { ...r, _apiModelId: apiModelId } as any, cb);
+  }
+
+  let responseText = '';
+  let tokensIn     = 0;
+  let tokensOut    = 0;
+
+  // These hold the native-format messages for subsequent tool-loop iterations.
+  // For the first turn we build them from req.messages; for subsequent turns
+  // we append tool-call and tool-result messages in the provider's native format.
+  let claudeMessages: unknown[] | undefined = undefined;
+  let openaiMessages: unknown[] | undefined = undefined;
+
+  for (let iter = 0; iter < MAX_ITER; iter++) {
+    const toolCalls: ToolCallChunk[] = [];
+    let stopReason = 'end_turn';
+    let turnText   = '';
+
+    await callProvider({ ...req, _claudeMessages: claudeMessages, _openaiMessages: openaiMessages }, (chunk) => {
+      if (event.sender.isDestroyed()) return;
+
+      if (chunk.token) {
+        turnText    += chunk.token;
+        responseText += chunk.token;
+        try { event.sender.send('stream-token', req.id, chunk.token); } catch {}
+      }
+      if (chunk.toolCall) toolCalls.push(chunk.toolCall);
+      if (chunk.stopReason) stopReason = chunk.stopReason;
+      if (chunk.done) {
+        tokensIn  += chunk.tokensIn  ?? 0;
+        tokensOut += chunk.tokensOut ?? 0;
+      }
+      if (chunk.error) {
+        event.sender.send('stream-error', req.id, chunk.error);
+      }
+    });
+
+    if (event.sender.isDestroyed()) return;
+
+    const wantsTools = toolCalls.length > 0 &&
+      (stopReason === 'tool_use' || stopReason === 'tool_calls');
+
+    if (!wantsTools) {
+      // Final turn — save and notify renderer
+      break;
+    }
+
+    // Execute each tool call
+    const toolResults: Array<{ id: string; name: string; content: string }> = [];
+    for (const tc of toolCalls) {
+      const toolDef = (req.mcpTools ?? []).find(t => t.name === tc.name);
+      if (!toolDef) {
+        toolResults.push({ id: tc.id, name: tc.name, content: `Error: Tool "${tc.name}" not found in enabled MCP servers` });
+        continue;
+      }
+
+      // Notify renderer that a tool is being called
+      try {
+        event.sender.send('stream-tool-call', req.id, { toolName: tc.name, serverName: toolDef.serverName });
+      } catch {}
+
+      const result = await callTool(toolDef.serverId, tc.name, tc.input);
+      let content = result.ok
+        ? (typeof result.result === 'string' ? result.result : JSON.stringify(result.result))
+        : `Error: ${result.error ?? 'Tool call failed'}`;
+
+      // Cap tool results at 6 000 chars to prevent token overflow.
+      // Large results (screenshots as base64, full DOM dumps, etc.) can easily
+      // exceed 200K tokens and trigger rate-limit errors.
+      const MAX_RESULT_CHARS = 6_000;
+      if (content.length > MAX_RESULT_CHARS) {
+        content = content.slice(0, MAX_RESULT_CHARS)
+          + `\n\n[… result truncated at ${MAX_RESULT_CHARS} chars to stay within token limits]`;
+      }
+      toolResults.push({ id: tc.id, name: tc.name, content });
+    }
+
+    // Build provider-specific next-turn messages
+    if (providerKey === 'claude') {
+      const base: unknown[] = claudeMessages
+        ?? req.messages.map(m => ({ role: m.role, content: m.content }));
+      claudeMessages = [
+        ...base,
+        // Assistant message with tool_use blocks
+        {
+          role: 'assistant',
+          content: toolCalls.map(tc => ({ type: 'tool_use', id: tc.id, name: tc.name, input: tc.input })),
+        },
+        // User message with tool_result blocks
+        {
+          role: 'user',
+          content: toolResults.map(tr => ({
+            type: 'tool_result',
+            tool_use_id: tr.id,
+            content: tr.content,
+          })),
+        },
+      ];
+    } else {
+      // OpenAI-compatible (openai, kimi, ollama)
+      const systemMsg = req.systemPrompt ? [{ role: 'system', content: req.systemPrompt }] : [];
+      const base: unknown[] = openaiMessages
+        ?? [...systemMsg, ...req.messages.map(m => ({ role: m.role, content: m.content }))];
+      openaiMessages = [
+        ...base,
+        // Assistant message with tool_calls
+        {
+          role: 'assistant',
+          content: turnText || null,
+          tool_calls: toolCalls.map(tc => ({
+            id: tc.id, type: 'function',
+            function: { name: tc.name, arguments: JSON.stringify(tc.input) },
+          })),
+        },
+        // One tool message per result
+        ...toolResults.map(tr => ({
+          role: 'tool',
+          tool_call_id: tr.id,
+          content: tr.content,
+        })),
+      ];
+    }
+  }
+
+  // Save conversation + usage
+  const costUsd = calcModelCost(req.modelId, tokensIn, tokensOut);
+  const usage: TokenUsage = {
+    modelId: req.modelId as LLMProviderType,
+    tokensIn, tokensOut, costUsd,
+    conversationId: req.conversationId,
+    timestamp: Date.now(),
   };
 
-  const providerFn = providers[providerKey];
-  if (!providerFn) {
+  const title = req.messages.find(m => m.role === 'user')?.content.slice(0, 60) ?? 'New chat';
+  saveConversationWithWorkspace(req.conversationId, title, req.workspaceId);
+
+  const lastUser = [...req.messages].reverse().find(m => m.role === 'user');
+  if (lastUser) {
+    saveMessage({ id: req.userMessageId ?? randomUUID(), conversationId: req.conversationId, role: 'user', content: lastUser.content });
+  }
+
+  appendUsage(usage);
+  saveMessage({
+    id: randomUUID(), conversationId: req.conversationId,
+    role: 'assistant', content: responseText,
+    modelId: req.modelId, tokensIn, tokensOut, costUsd,
+  });
+
+  event.sender.send('stream-end', req.id, usage);
+}
+
+ipcMain.handle('stream-chat', async (event, req: StreamRequest) => {
+  const providerKey = providerForModel(req.modelId);
+  const validKeys = ['claude', 'openai', 'kimi', 'ollama'];
+  if (!validKeys.includes(providerKey)) {
     event.sender.send('stream-error', req.id, 'No provider found');
     return;
   }
@@ -309,79 +503,7 @@ ipcMain.handle('stream-chat', async (event, req: StreamRequest) => {
     return;
   }
 
-  // For Ollama, resolve the configured endpoint and bind it into the call
-  const boundProviderFn = providerKey === 'ollama'
-    ? (k: string, r: StreamRequest, cb: Parameters<typeof streamOllama>[2]) => {
-        const settings = getAllSettings();
-        const base = (settings.ollamaEndpoint || 'http://localhost:11434').replace(/\/$/, '');
-        return streamOllama(k, r, cb, base);
-      }
-    : providerFn;
-
-  let responseText = '';
-  let tokensIn = 0;
-  let tokensOut = 0;
-
-  await boundProviderFn(apiKey, req, (chunk: any) => {
-    if (event.sender.isDestroyed()) return;
-
-    if (chunk.token) {
-      responseText += chunk.token;
-      try {
-        event.sender.send('stream-token', req.id, chunk.token);
-      } catch {}
-    }
-
-    if (chunk.done) {
-      tokensIn = chunk.tokensIn ?? 0;
-      tokensOut = chunk.tokensOut ?? 0;
-
-      const costUsd = calcModelCost(req.modelId, tokensIn, tokensOut);
-
-      const usage: TokenUsage = {
-        modelId: req.modelId as LLMProviderType,
-        tokensIn,
-        tokensOut,
-        costUsd,
-        conversationId: req.conversationId,
-        timestamp: Date.now(),
-      };
-
-      const title =
-        req.messages.find(m => m.role === 'user')?.content.slice(0, 60) ?? 'New chat';
-
-      saveConversationWithWorkspace(req.conversationId, title, req.workspaceId);
-
-      const lastUser = [...req.messages].reverse().find(m => m.role === 'user');
-      if (lastUser) {
-        saveMessage({
-          id: req.userMessageId ?? randomUUID(),
-          conversationId: req.conversationId,
-          role: 'user',
-          content: lastUser.content,
-        });
-      }
-
-      appendUsage(usage);
-
-      saveMessage({
-        id: randomUUID(),
-        conversationId: req.conversationId,
-        role: 'assistant',
-        content: responseText,
-        modelId: req.modelId,
-        tokensIn,
-        tokensOut,
-        costUsd,
-      });
-
-      event.sender.send('stream-end', req.id, usage);
-    }
-
-    if (chunk.error) {
-      event.sender.send('stream-error', req.id, chunk.error);
-    }
-  });
+  await runStreamWithToolLoop(event, req, providerKey, apiKey);
 });
 
 // ─────────────────────────────────────────────────────────────
@@ -685,3 +807,83 @@ ipcMain.handle('proxy-delete-endpoint', (_e, id: string) => {
 ipcMain.handle('proxy-get-logs', (_e, limit?: number) => getProxyLogs(limit));
 
 ipcMain.handle('proxy-get-monthly-usage', () => getProxyMonthlyUsage());
+
+// ─────────────────────────────────────────────────────────────
+// MCP IPC
+// ─────────────────────────────────────────────────────────────
+
+ipcMain.handle('mcp-get-registry', () => getMcpRegistry());
+
+ipcMain.handle('mcp-save-server', async (_e, server: McpServer) => {
+  try {
+    upsertMcpServer(server);
+    if (server.enabledGlobal && mainWindow) {
+      await connectServer(server, mainWindow);
+    } else {
+      await disconnectServer(server.id);
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: (err as Error).message };
+  }
+});
+
+ipcMain.handle('mcp-delete-server', async (_e, id: string) => {
+  await disconnectServer(id);
+  deleteMcpServer(id);
+});
+
+ipcMain.handle('mcp-test-server', async (_e, id: string) => {
+  const servers = getMcpRegistry();
+  const server = servers.find((s) => s.id === id);
+  if (!server) return { ok: false, error: 'Server not found' };
+  return mcpTestConnection(server);
+});
+
+ipcMain.handle('mcp-export-registry', async () => {
+  if (!mainWindow) return { ok: false, error: 'No window' };
+  const servers = getMcpRegistry();
+  // Redact secrets by default (SEC-004)
+  const redacted = servers.map((s) => ({ ...s, authHeader: s.authHeader ? '[REDACTED]' : undefined, env: {} }));
+  const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
+    defaultPath: 'mcp-registry.json',
+    filters: [{ name: 'JSON', extensions: ['json'] }],
+  });
+  if (canceled || !filePath) return { ok: false };
+  try {
+    await fs.writeFile(filePath, JSON.stringify(redacted, null, 2), 'utf-8');
+    return { ok: true, filePath };
+  } catch (err) {
+    return { ok: false, error: (err as Error).message };
+  }
+});
+
+ipcMain.handle('mcp-import-registry', async () => {
+  if (!mainWindow) return { ok: false, added: 0, skipped: 0, error: 'No window' };
+  const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+    filters: [{ name: 'JSON', extensions: ['json'] }],
+    properties: ['openFile'],
+  });
+  if (canceled || !filePaths[0]) return { ok: false, added: 0, skipped: 0 };
+  try {
+    const raw = await fs.readFile(filePaths[0], 'utf-8');
+    const servers = JSON.parse(raw) as McpServer[];
+    const result = mergeImportMcp(servers);
+    return { ok: true, ...result };
+  } catch (err) {
+    return { ok: false, added: 0, skipped: 0, error: (err as Error).message };
+  }
+});
+
+ipcMain.handle('mcp-list-status', () => getStatus());
+
+ipcMain.handle('mcp-list-tools', (_e, id: string) => listTools(id));
+
+ipcMain.handle('mcp-get-workspace-state', (_e, workspaceId: string) =>
+  getWorkspaceMcpState(workspaceId));
+
+ipcMain.handle('mcp-set-workspace-enabled', (_e, workspaceId: string, mcpId: string, enabled: boolean) =>
+  setWorkspaceMcpEnabled(workspaceId, mcpId, enabled));
+
+ipcMain.handle('mcp-call-tool', (_e, req: { serverId: string; tool: string; args: Record<string, unknown> }) =>
+  callTool(req.serverId, req.tool, req.args));

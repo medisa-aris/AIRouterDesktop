@@ -4,12 +4,13 @@ import MDText from './MDText';
 import ModelTag from './ModelTag';
 import RoutingTrace from './RoutingTrace';
 import { classify, decideConnectors, evaluateRules } from '../../lib/router';
+import { decideMcp, McpContext } from '../../lib/mcp';
 import { MODEL_SEEDS } from '../../lib/models';
 import { ConnectorContext } from '../../lib/ConnectorContext';
 import type {
   ChatMessage, StreamPhase, RoutingDecision, LLMProviderType,
   AppSettings, Conversation, StoredMessage, ChatRole, Workspace, ModelDef,
-  ConnectorConfig, ConnectorResult, WorkspaceFile,
+  ConnectorConfig, ConnectorResult, WorkspaceFile, McpServer, McpServerStatus, McpEvent,
 } from '../../lib/types';
 
 interface ChatViewProps {
@@ -123,6 +124,13 @@ const ChatView: React.FC<ChatViewProps> = ({
   const [attachUploadError, setAttachUploadError] = useState('');
   const attachPanelRef   = useRef<HTMLDivElement>(null);
   const attachFileInputRef = useRef<HTMLInputElement>(null);
+  // MCP per-conversation
+  const [mcpPopoverOpen, setMcpPopoverOpen]           = useState(false);
+  const [mcpServers, setMcpServers]                   = useState<McpServer[]>([]);
+  const [mcpStatusMap, setMcpStatusMap]               = useState<Record<string, McpServerStatus>>({});
+  const [mcpWorkspaceState, setMcpWorkspaceState]     = useState<Record<string, boolean>>({});
+  const [mcpConvOverride, setMcpConvOverride]         = useState<Record<string, boolean>>({});
+  const mcpPopoverRef = useRef<HTMLDivElement>(null);
   // Auto-summarize state
   const [summaryLoadingIdx, setSummaryLoadingIdx] = useState<number | null>(null);
   const [summarySuccessIdx, setSummarySuccessIdx] = useState<number | null>(null);
@@ -197,6 +205,63 @@ const ChatView: React.FC<ChatViewProps> = ({
     document.addEventListener('mousedown', handler);
     return () => document.removeEventListener('mousedown', handler);
   }, [attachPanelOpen]);
+
+  // Load MCP registry on mount + keep it fresh via event subscription.
+  // ChatView stays always-mounted so the registry may have changed since
+  // first load (e.g. user added a server in Config → MCP then came back).
+  const refreshMcpRegistry = useCallback(() => {
+    if (!window.llmApi?.getMcpRegistry) return;
+    window.llmApi.getMcpRegistry().then(setMcpServers).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!window.llmApi?.getMcpRegistry) return;
+    // Initial load
+    refreshMcpRegistry();
+    window.llmApi.listMcpStatus().then((statuses) => {
+      const map: Record<string, McpServerStatus> = {};
+      for (const s of statuses) map[s.id] = s.status;
+      setMcpStatusMap(map);
+    }).catch(() => {});
+
+    const unsub = window.llmApi?.onMcpEvent?.((e: McpEvent) => {
+      if (e.type === 'status-change' && e.status) {
+        setMcpStatusMap((prev) => ({ ...prev, [e.serverId]: e.status! }));
+        // Re-fetch the full registry whenever a new status-change arrives.
+        // This handles the case where the user adds a server in Config while
+        // Chat is already mounted — the connection attempt fires a status-change
+        // which triggers a registry refresh so the server appears in the popover.
+        setMcpServers((prev) => {
+          const isNewServer = !prev.some((s) => s.id === e.serverId);
+          if (isNewServer) {
+            window.llmApi?.getMcpRegistry?.().then(setMcpServers).catch(() => {});
+          }
+          return prev;
+        });
+      }
+    });
+    return unsub ?? undefined;
+  }, [refreshMcpRegistry]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Reload workspace MCP state when active workspace changes
+  useEffect(() => {
+    if (!activeWorkspace?.id || !window.llmApi?.getWorkspaceMcpState) { setMcpWorkspaceState({}); return; }
+    window.llmApi.getWorkspaceMcpState(activeWorkspace.id).then(setMcpWorkspaceState).catch(() => {});
+    setMcpConvOverride({});
+    setMcpPopoverOpen(false);
+  }, [activeWorkspace?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Close MCP popover on click outside
+  useEffect(() => {
+    if (!mcpPopoverOpen) return;
+    const handler = (e: MouseEvent) => {
+      if (mcpPopoverRef.current && !mcpPopoverRef.current.contains(e.target as Node)) {
+        setMcpPopoverOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handler);
+    return () => document.removeEventListener('mousedown', handler);
+  }, [mcpPopoverOpen]);
 
   // ── Load messages when conversationId changes ───────────────────────────────
   useEffect(() => {
@@ -462,6 +527,10 @@ const ChatView: React.FC<ChatViewProps> = ({
     // Phase 1.5: connector decision
     const connectorCheck = decideConnectors(q, tr);
     tr = { ...tr, connectorCheck };
+
+    // Phase 1.6: MCP server selection
+    const mcpCheck = decideMcp(q, mcpServers, mcpWorkspaceState, mcpConvOverride);
+    tr = { ...tr, mcpCheck };
     setTrace({ ...tr });
 
     if (
@@ -509,11 +578,26 @@ const ChatView: React.FC<ChatViewProps> = ({
           setStream((s) => s + token);
           setLiveTok((tok) => tok + 1);
           setLiveCost((c) => c + (model.outPrice / 1_000_000));
+          // When tokens arrive after a tool call, restore streaming phase
+          // so the bubble stays visible (tool-calling phase hides the bubble)
+          setPhase((p) => (p === 'tool-calling' ? 'streaming' : p));
+        });
+
+        // Tool-call event: model is invoking an MCP tool
+        const offToolCall = window.llmApi.onToolCall?.((id, tool) => {
+          if (id !== streamId) return;
+          // Append a visible notice to the stream — keep in streaming phase
+          // so the bubble stays on screen while the tool executes
+          const notice = `\n\n🔧 Calling **${tool.toolName}** via ${tool.serverName}…\n\n`;
+          streamTextRef.current += notice;
+          setStream((s) => s + notice);
+          // Set tool-calling phase only for the indicator; bubble shows for both phases
+          setPhase('tool-calling');
         });
 
         const offEnd = window.llmApi.onStreamEnd((id, usage) => {
           if (id !== streamId) return;
-          offToken(); offEnd(); offErr();
+          offToken(); offToolCall?.(); offEnd(); offErr();
           activeStreamIdRef.current = null;
 
           const finalText = streamTextRef.current;
@@ -539,7 +623,7 @@ const ChatView: React.FC<ChatViewProps> = ({
 
         const offErr = window.llmApi.onStreamError((id, err) => {
           if (id !== streamId) return;
-          offToken(); offEnd(); offErr();
+          offToken(); offToolCall?.(); offEnd(); offErr();
           activeStreamIdRef.current = null;
           streamTextRef.current = '';
           setMessages((m) => [...m, { role: 'assistant' as ChatRole, text: `⚠️ ${err}` }]);
@@ -547,12 +631,30 @@ const ChatView: React.FC<ChatViewProps> = ({
           setStream('');
         });
 
-        cleanupRef.current = [offToken, offEnd, offErr];
+        cleanupRef.current = [offToken, offEnd, offErr, ...(offToolCall ? [offToolCall] : [])];
 
         const historyMessages = [...messages, { role: 'user' as ChatRole, text: q }].map(m => ({
           role: m.role,
           content: m.text,
         }));
+
+        // Build MCP tool definitions from enabled servers
+        const mcpTools = settings.mcpEnabled
+          ? mcpServers
+              .filter((s) => {
+                const isEnabled = mcpConvOverride[s.id] ?? mcpWorkspaceState[s.id] ?? s.enabledGlobal;
+                return isEnabled && s.enabledGlobal && (s.toolsCache?.length ?? 0) > 0;
+              })
+              .flatMap((s) =>
+                (s.toolsCache ?? []).map((t) => ({
+                  serverId:    s.id,
+                  serverName:  s.name,
+                  name:        t.name,
+                  description: t.description,
+                  inputSchema: t.inputSchema,
+                }))
+              )
+          : [];
 
         window.llmApi.streamChat({
           id: streamId,
@@ -563,6 +665,7 @@ const ChatView: React.FC<ChatViewProps> = ({
           maxTokens: 2048,
           systemPrompt,
           workspaceId: activeWorkspace?.id,
+          mcpTools: mcpTools.length > 0 ? mcpTools : undefined,
         });
       }, 1700));
 
@@ -764,6 +867,13 @@ const ChatView: React.FC<ChatViewProps> = ({
 
   // ── Render ──────────────────────────────────────────────────────────────────
   return (
+    <McpContext.Provider value={{
+      servers: mcpServers,
+      statusMap: mcpStatusMap,
+      workspaceState: mcpWorkspaceState,
+      conversationOverride: mcpConvOverride,
+      setConversationOverride: (id, enabled) => setMcpConvOverride((prev) => ({ ...prev, [id]: enabled })),
+    }}>
     <ConnectorContext.Provider value={{
       enabledConnectors,
       workspacePath: activeWorkspace?.path,
@@ -1036,13 +1146,18 @@ const ChatView: React.FC<ChatViewProps> = ({
                   {(phase === 'classifying' || phase === 'routing') && trace && (
                     <RoutingTrace trace={trace} phase={phase} />
                   )}
-                  {phase === 'streaming' && trace && (
+                  {(phase === 'streaming' || phase === 'tool-calling') && trace && (
                     <>
                       <div className="msg-head">
                         <ModelTag id={trace.ranked[0].id} size="lg" />
                         <span className="msg-cat">
                           <Icon name="filter" size={11} /> {trace.category}
                         </span>
+                        {phase === 'tool-calling' && (
+                          <span className="msg-cat" style={{ color: 'var(--accent)' }}>
+                            <Icon name="plug" size={11} /> using tool
+                          </span>
+                        )}
                         <span className="msg-cost live">
                           {fmtCost(liveCost)} · {liveTok} tok
                         </span>
@@ -1197,6 +1312,78 @@ const ChatView: React.FC<ChatViewProps> = ({
                 )}
               </div>
 
+              {/* MCP ⚡ button — blue when ≥1 server selected; badge shows count */}
+              {(() => {
+                const mcpCount = mcpServers.filter((s) =>
+                  mcpConvOverride[s.id] ?? mcpWorkspaceState[s.id] ?? s.enabledGlobal
+                ).length;
+                const mcpActive = mcpCount > 0;
+                return (
+              <div style={{ position: 'relative', flex: '0 0 auto' }}>
+                  <button
+                    className={'btn icon' + (mcpActive || mcpPopoverOpen ? ' accent' : ' subtle')}
+                    title={mcpActive ? `${mcpCount} MCP server(s) active` : 'MCP servers for this conversation'}
+                    onClick={() => setMcpPopoverOpen((v) => !v)}
+                    style={{ fontSize: 13 }}
+                  >
+                    ⚡
+                  </button>
+                  {/* Badge — white bg + accent text when button is blue so it stays visible */}
+                  {mcpCount > 0 && (
+                    <span style={{
+                      position: 'absolute', top: 2, right: 2,
+                      minWidth: 14, height: 14, borderRadius: 7,
+                      background: mcpActive ? '#fff' : 'var(--accent)',
+                      border: '1.5px solid var(--card)',
+                      fontSize: 8.5, fontWeight: 700,
+                      color: mcpActive ? 'var(--accent)' : '#fff',
+                      display: 'flex', alignItems: 'center', justifyContent: 'center',
+                      lineHeight: 1, padding: '0 2px',
+                      pointerEvents: 'none',
+                    }}>{mcpCount}</span>
+                  )}
+                  {/* MCP popover */}
+                  {mcpPopoverOpen && (
+                    <div ref={mcpPopoverRef} className="attach-panel" style={{ bottom: '100%', top: 'auto', marginBottom: 8, minWidth: 240, maxHeight: 320, overflowY: 'auto' }}>
+                      <div className="attach-panel-head">
+                        <span>MCP Servers</span>
+                        <button className="btn subtle btn-icon" onClick={() => setMcpPopoverOpen(false)}>
+                          <Icon name="x" size={13} />
+                        </button>
+                      </div>
+                      <div className="attach-panel-body" style={{ padding: '4px 0' }}>
+                        {mcpServers.length === 0 && (
+                          <p style={{ padding: '10px 14px', fontSize: 12, color: 'var(--text-tertiary)', margin: 0 }}>
+                            No MCP servers configured. Add them in Configuration → MCP.
+                          </p>
+                        )}
+                        {mcpServers.map((s) => {
+                          const enabled = mcpConvOverride[s.id] ?? mcpWorkspaceState[s.id] ?? s.enabledGlobal;
+                          const status = mcpStatusMap[s.id] ?? 'disconnected';
+                          const statusColor = status === 'connected' ? '#22c55e' : status === 'error' ? '#ef4444' : '#94a3b8';
+                          return (
+                            <div key={s.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 12px' }}>
+                              <span style={{ width: 7, height: 7, borderRadius: '50%', background: statusColor, flexShrink: 0 }} />
+                              <span style={{ flex: 1, fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {s.name}
+                              </span>
+                              <div
+                                className={'toggle' + (enabled ? ' on' : '')}
+                                style={{ transform: 'scale(0.8)' }}
+                                role="switch"
+                                aria-checked={enabled}
+                                onClick={() => setMcpConvOverride((prev) => ({ ...prev, [s.id]: !enabled }))}
+                              />
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+              })()}
+
               <textarea
                 ref={composerRef}
                 className="composer-input"
@@ -1328,6 +1515,7 @@ const ChatView: React.FC<ChatViewProps> = ({
       </div>
     </div>
     </ConnectorContext.Provider>
+    </McpContext.Provider>
   );
 };
 

@@ -2,9 +2,10 @@ import React, { useState, useEffect } from 'react';
 import GeneralTab from './GeneralTab';
 import AiConfigTab from './AiConfigTab';
 import ProxyTab from './ProxyTab';
+import McpTab from './McpTab';
 import type { ModelDef, Workspace } from '../../lib/types';
 
-type TabId = 'general' | 'aiconfig' | 'proxy';
+type TabId = 'general' | 'aiconfig' | 'proxy' | 'mcp';
 
 interface ConfigViewProps {
   models: ModelDef[];
@@ -51,6 +52,12 @@ const ConfigView: React.FC<ConfigViewProps> = ({ models, refreshModels, onUsageR
           >
             AI Proxy
           </button>
+          <button
+            className={'config-tab-btn' + (activeTab === 'mcp' ? ' active' : '')}
+            onClick={() => switchTab('mcp')}
+          >
+            MCP
+          </button>
         </div>
       </div>
 
@@ -63,6 +70,7 @@ const ConfigView: React.FC<ConfigViewProps> = ({ models, refreshModels, onUsageR
         />
       )}
       {activeTab === 'proxy' && <ProxyTab workspaces={workspaces} />}
+      {activeTab === 'mcp' && <McpTab />}
     </div>
   );
 };

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import Icon from '../Icons';
-import type { Workspace, WorkspaceFile } from '../../lib/types';
+import type { Workspace, WorkspaceFile, McpServer, McpServerStatus, McpEvent } from '../../lib/types';
 import '../../styles/workspace.css';
 
 interface WorkspaceViewProps {
@@ -83,6 +83,11 @@ const WorkspaceView: React.FC<WorkspaceViewProps> = ({ activeWorkspace, onSetAct
   const [viewingFile, setViewingFile] = useState<WorkspaceFile | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  // MCP state
+  const [mcpServers, setMcpServers]         = useState<McpServer[]>([]);
+  const [mcpStatusMap, setMcpStatusMap]     = useState<Record<string, McpServerStatus>>({});
+  const [mcpWsState, setMcpWsState]         = useState<Record<string, boolean>>({});
+
   // New workspace creation state
   const [creating, setCreating] = useState(false);
   const [newPath, setNewPath] = useState('');
@@ -105,16 +110,34 @@ const WorkspaceView: React.FC<WorkspaceViewProps> = ({ activeWorkspace, onSetAct
   // Sync selected workspace when active changes from outside
   useEffect(() => { setSelectedWs(activeWorkspace); }, [activeWorkspace]);
 
-  // Load memory + files when selected workspace changes
+  // Load MCP registry on mount + subscribe to status events
+  useEffect(() => {
+    if (!window.llmApi?.getMcpRegistry) return;
+    window.llmApi.getMcpRegistry().then(setMcpServers).catch(() => {});
+    window.llmApi.listMcpStatus().then((statuses) => {
+      const map: Record<string, McpServerStatus> = {};
+      for (const s of statuses) map[s.id] = s.status;
+      setMcpStatusMap(map);
+    }).catch(() => {});
+    const unsub = window.llmApi?.onMcpEvent?.((e: McpEvent) => {
+      if (e.type === 'status-change' && e.status) {
+        setMcpStatusMap((prev) => ({ ...prev, [e.serverId]: e.status! }));
+      }
+    });
+    return unsub ?? undefined;
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Load memory + files + MCP state when selected workspace changes
   useEffect(() => {
     if (!selectedWs) {
-      setMemoryContent(''); setSavedMemory(''); setWsFiles([]);
+      setMemoryContent(''); setSavedMemory(''); setWsFiles([]); setMcpWsState({});
       return;
     }
     window.llmApi?.getWorkspaceMemory(selectedWs.path).then(content => {
       setMemoryContent(content); setSavedMemory(content);
     }).catch(() => { setMemoryContent(''); setSavedMemory(''); });
     refreshFiles(selectedWs.id);
+    window.llmApi?.getWorkspaceMcpState?.(selectedWs.id).then(setMcpWsState).catch(() => {});
   }, [selectedWs?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => () => { if (savedTimer.current) clearTimeout(savedTimer.current); }, []);
@@ -463,6 +486,63 @@ const WorkspaceView: React.FC<WorkspaceViewProps> = ({ activeWorkspace, onSetAct
                     <Icon name="check" size={12} style={{ color: 'var(--success)', marginRight: 4 }} />
                     {wsFiles.filter(f => f.enabled).length} file{wsFiles.filter(f => f.enabled).length !== 1 ? 's' : ''} will be included in every AI request.
                   </div>
+                )}
+
+                {/* ── MCP Servers ── */}
+                {mcpServers.length > 0 && (
+                  <>
+                    <div className="group-label" style={{ margin: '24px 0 4px' }}>
+                      MCP Servers
+                    </div>
+                    <div className="ws-memory-desc">
+                      <Icon name="route" size={13} style={{ color: 'var(--accent)', flex: '0 0 auto', marginRight: 6, verticalAlign: 'middle' }} />
+                      Toggle which MCP servers are enabled by default for conversations in this workspace.
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 8 }}>
+                      {mcpServers.map((s) => {
+                        const enabled = mcpWsState[s.id] ?? false;
+                        const status = mcpStatusMap[s.id] ?? 'disconnected';
+                        const statusColor =
+                          status === 'connected'  ? '#22c55e' :
+                          status === 'connecting' ? '#f59e0b' :
+                          status === 'error'      ? '#ef4444' : '#94a3b8';
+                        return (
+                          <div key={s.id} style={{
+                            display: 'flex', alignItems: 'center', gap: 10,
+                            padding: '10px 14px',
+                            background: 'var(--card)', border: '1px solid var(--card-stroke)',
+                            borderRadius: 8,
+                            opacity: enabled ? 1 : 0.65,
+                            transition: 'opacity .15s',
+                          }}>
+                            <span style={{ width: 8, height: 8, borderRadius: '50%', background: statusColor, flexShrink: 0 }} />
+                            <div style={{ flex: 1, overflow: 'hidden' }}>
+                              <div style={{ fontSize: 13, fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {s.name}
+                              </div>
+                              {s.description && (
+                                <div style={{ fontSize: 11, color: 'var(--text-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                  {s.description}
+                                </div>
+                              )}
+                            </div>
+                            <span className="pill" style={{ fontSize: 10, textTransform: 'uppercase' }}>{s.transport}</span>
+                            <Toggle
+                              on={enabled}
+                              onClick={async () => {
+                                if (!selectedWs || !window.llmApi) return;
+                                const next = !enabled;
+                                setMcpWsState((prev) => ({ ...prev, [s.id]: next }));
+                                await window.llmApi?.setWorkspaceMcpEnabled?.(selectedWs.id, s.id, next).catch(() => {
+                                  setMcpWsState((prev) => ({ ...prev, [s.id]: enabled }));
+                                });
+                              }}
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </>
                 )}
 
                 {/* Bottom spacer */}

@@ -392,13 +392,15 @@ const ProxyMonitorView: React.FC = () => {
       setEvents(prev => {
         const idx = prev.findIndex(x => x.id === e.id);
         if (idx >= 0) {
+          // Update in-place (event progressing through stages)
           const next = [...prev];
           next[idx] = e;
           return next;
         }
-        return [e, ...prev].slice(0, 50);
+        // New event — prepend and cap at 100
+        return [e, ...prev].slice(0, 100);
       });
-      // Keep modal in sync if the selected event is being updated
+      // Keep modal in sync when the selected event advances (e.g. streaming → done)
       setSelectedEvent(prev => prev?.id === e.id ? e : prev);
     });
     return unsub;
@@ -410,7 +412,9 @@ const ProxyMonitorView: React.FC = () => {
     try {
       const data = await window.llmApi.getProxyMonthlyUsage();
       setUsage(data);
-    } catch { /* ignore */ }
+    } catch (err) {
+      console.error('[ProxyMonitor] Failed to load usage:', err);
+    }
     setLoadingUsage(false);
   }, []);
 
@@ -467,9 +471,18 @@ const ProxyMonitorView: React.FC = () => {
               </div>
             ) : (
               <div className="proxy-live-feed" ref={feedRef}>
+                {events.length >= 100 && (
+                  <div style={{
+                    padding: '6px 12px', fontSize: 12, textAlign: 'center',
+                    color: 'var(--text-tertiary)',
+                    borderBottom: '1px solid var(--divider)',
+                  }}>
+                    Showing latest 100 events — older entries have been trimmed.
+                  </div>
+                )}
                 {events.map(e => (
                   <EventCard
-                    key={e.id + e.type}
+                    key={e.id}
                     event={e}
                     onClick={() => setSelectedEvent(e)}
                   />
@@ -482,6 +495,12 @@ const ProxyMonitorView: React.FC = () => {
         {/* ── Analytics ─────────────────────────────────────────────────── */}
         {tab === 'analytics' && (
           <div className="proxy-analytics">
+            {loadingUsage && (
+              <div style={{ padding: '32px 0', textAlign: 'center', fontSize: 13, color: 'var(--text-tertiary)' }}>
+                <span className="spinner" style={{ width: 14, height: 14, display: 'inline-block', marginRight: 8 }} />
+                Loading analytics…
+              </div>
+            )}
             {/* Filter bar */}
             <div className="proxy-filter-bar">
               <span className="proxy-filter-label">Period:</span>

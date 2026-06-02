@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import Icon from '../Icons';
-import type { ConnectorConfig } from '../../lib/types';
+import type { ConnectorConfig, ModelDef } from '../../lib/types';
 
 function Toggle({ on, onClick }: { on: boolean; onClick: () => void }) {
   return <div className={'toggle' + (on ? ' on' : '')} onClick={onClick} role="switch" aria-checked={on} />;
@@ -77,6 +77,13 @@ const GeneralTab: React.FC = () => {
   const [saving, setSaving] = useState<Partial<Record<keyof ConnectorConfig, boolean>>>({});
   const [saved, setSaved] = useState<Partial<Record<keyof ConnectorConfig, boolean>>>({});
 
+  // ── Classifier / routing model state ─────────────────────────────────────────
+  const [classifierModelId, setClassifierModelId] = useState('claude-sonnet-4.5');
+  const [availableModels, setAvailableModels]     = useState<ModelDef[]>([]);
+
+  // ── MCP state ────────────────────────────────────────────────────────────────
+  const [mcpEnabled, setMcpEnabled] = useState(false);
+
   // ── Data Crawler state ──────────────────────────────────────────────────────
   const [crawlerEnabled, setCrawlerEnabled]       = useState(false);
   const [searchProvider, setSearchProvider]       = useState<'brave'|'bing'|'google'|'serpapi'>('brave');
@@ -91,8 +98,11 @@ const GeneralTab: React.FC = () => {
   useEffect(() => {
     if (!window.llmApi) return;
     window.llmApi.getConnectorConfig().then(setConfig).catch(() => {});
+    window.llmApi.listModels().then(setAvailableModels).catch(() => {});
     window.llmApi.getSettings().then(s => {
       setCrawlerEnabled(s.dataCrawlerEnabled ?? false);
+      setMcpEnabled(s.mcpEnabled ?? false);
+      if (s.classifierModelId) setClassifierModelId(s.classifierModelId);
       setSearchProvider((s.searchProvider as typeof searchProvider) ?? 'brave');
       setTokenBudget(s.crawlSummaryTokenBudget ?? 1500);
     }).catch(() => {});
@@ -121,6 +131,19 @@ const GeneralTab: React.FC = () => {
     } finally {
       setSaving(s => ({ ...s, [key]: false }));
     }
+  };
+
+  const handleClassifierModelChange = async (id: string) => {
+    if (!window.llmApi) return;
+    setClassifierModelId(id);
+    await window.llmApi.setSettings({ classifierModelId: id }).catch(() => {});
+  };
+
+  const handleMcpEnableToggle = async () => {
+    if (!window.llmApi) return;
+    const next = !mcpEnabled;
+    setMcpEnabled(next);
+    await window.llmApi.setSettings({ mcpEnabled: next }).catch(() => {});
   };
 
   const handleCrawlerEnableToggle = async () => {
@@ -309,6 +332,56 @@ const GeneralTab: React.FC = () => {
         <button className="btn accent" onClick={handleSaveCrawlerSettings}>
           Save crawler settings
         </button>
+      </div>
+
+      {/* ── AI Routing classifier model ──────────────────────────────────────── */}
+      <div className="group-label" style={{ marginTop: 24 }}>
+        AI Routing — Classifier Model
+      </div>
+      <div className="setting-row" style={{ alignItems: 'flex-start', gap: 12 }}>
+        <span className="setting-icon" style={{ marginTop: 2 }}>
+          <Icon name="route" />
+        </span>
+        <div className="setting-main">
+          <div className="setting-title">Classifier model</div>
+          <div className="setting-desc">
+            The model used to analyse each message and decide which LLM to route it to.
+            Choose a capable model — it runs once per message (usually &lt; 1 s).
+            This also sets the model used when Decision Engine is set to <strong>Hybrid</strong> or <strong>Classifier</strong>.
+          </div>
+        </div>
+        <div style={{ flex: '0 0 auto', display: 'flex', alignItems: 'center' }}>
+          <select
+            className="input"
+            style={{ fontSize: 13, height: 32, minWidth: 200 }}
+            value={classifierModelId}
+            onChange={(e) => handleClassifierModelChange(e.target.value)}
+          >
+            {availableModels.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.name}  ({m.providerKey})
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      {/* ── MCP Integration ───────────────────────────────────────────────────── */}
+      <div className="group-label" style={{ marginTop: 24 }}>
+        MCP Integration
+      </div>
+      <div className="setting-row" style={{ alignItems: 'flex-start', gap: 12 }}>
+        <span className="setting-icon" style={{ marginTop: 2 }}>
+          <Icon name="route" />
+        </span>
+        <div className="setting-main">
+          <div className="setting-title">Enable MCP (Model Context Protocol)</div>
+          <div className="setting-desc">
+            Allow AI models to invoke tools exposed by configured MCP servers.
+            Disabled by default. Configure servers in the <strong>MCP</strong> tab.
+          </div>
+        </div>
+        <Toggle on={mcpEnabled} onClick={handleMcpEnableToggle} />
       </div>
     </div>
   );
