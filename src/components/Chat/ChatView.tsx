@@ -580,9 +580,19 @@ const ChatView: React.FC<ChatViewProps> = ({
           setLiveCost((c) => c + (model.outPrice / 1_000_000));
         });
 
+        // Tool-call event: model is invoking an MCP tool
+        const offToolCall = window.llmApi.onToolCall?.((id, tool) => {
+          if (id !== streamId) return;
+          setPhase('tool-calling');
+          // Append a transient "calling tool…" token to the stream for visibility
+          const notice = `\n\n🔧 *Calling **${tool.toolName}** via ${tool.serverName}…*\n\n`;
+          streamTextRef.current += notice;
+          setStream((s) => s + notice);
+        });
+
         const offEnd = window.llmApi.onStreamEnd((id, usage) => {
           if (id !== streamId) return;
-          offToken(); offEnd(); offErr();
+          offToken(); offToolCall?.(); offEnd(); offErr();
           activeStreamIdRef.current = null;
 
           const finalText = streamTextRef.current;
@@ -608,7 +618,7 @@ const ChatView: React.FC<ChatViewProps> = ({
 
         const offErr = window.llmApi.onStreamError((id, err) => {
           if (id !== streamId) return;
-          offToken(); offEnd(); offErr();
+          offToken(); offToolCall?.(); offEnd(); offErr();
           activeStreamIdRef.current = null;
           streamTextRef.current = '';
           setMessages((m) => [...m, { role: 'assistant' as ChatRole, text: `⚠️ ${err}` }]);
@@ -616,12 +626,30 @@ const ChatView: React.FC<ChatViewProps> = ({
           setStream('');
         });
 
-        cleanupRef.current = [offToken, offEnd, offErr];
+        cleanupRef.current = [offToken, offEnd, offErr, ...(offToolCall ? [offToolCall] : [])];
 
         const historyMessages = [...messages, { role: 'user' as ChatRole, text: q }].map(m => ({
           role: m.role,
           content: m.text,
         }));
+
+        // Build MCP tool definitions from enabled servers
+        const mcpTools = settings.mcpEnabled
+          ? mcpServers
+              .filter((s) => {
+                const isEnabled = mcpConvOverride[s.id] ?? mcpWorkspaceState[s.id] ?? s.enabledGlobal;
+                return isEnabled && s.enabledGlobal && (s.toolsCache?.length ?? 0) > 0;
+              })
+              .flatMap((s) =>
+                (s.toolsCache ?? []).map((t) => ({
+                  serverId:    s.id,
+                  serverName:  s.name,
+                  name:        t.name,
+                  description: t.description,
+                  inputSchema: t.inputSchema,
+                }))
+              )
+          : [];
 
         window.llmApi.streamChat({
           id: streamId,
@@ -632,6 +660,7 @@ const ChatView: React.FC<ChatViewProps> = ({
           maxTokens: 2048,
           systemPrompt,
           workspaceId: activeWorkspace?.id,
+          mcpTools: mcpTools.length > 0 ? mcpTools : undefined,
         });
       }, 1700));
 

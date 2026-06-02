@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { LLMApi, StreamRequest, AppSettings, TokenUsage, Workspace, ModelDef, ConnectorConfig, ConnectorRequest, WorkspaceFile, ProxyEndpoint, ProxyEvent, McpServer, McpEvent } from '../src/lib/types';
+import type { LLMApi, StreamRequest, AppSettings, TokenUsage, Workspace, ModelDef, ConnectorConfig, ConnectorRequest, WorkspaceFile, ProxyEndpoint, ProxyEvent, McpServer, McpEvent, McpToolDef } from '../src/lib/types';
 
 const api: LLMApi = {
   streamChat: (req: StreamRequest) => ipcRenderer.invoke('stream-chat', req),
@@ -63,6 +63,12 @@ const api: LLMApi = {
     const handler = (_: Electron.IpcRendererEvent, id: string, token: string) => cb(id, token);
     ipcRenderer.on('stream-token', handler);
     return () => ipcRenderer.removeListener('stream-token', handler);
+  },
+
+  onToolCall: (cb: (id: string, tool: { toolName: string; serverName: string }) => void) => {
+    const handler = (_: Electron.IpcRendererEvent, id: string, tool: { toolName: string; serverName: string }) => cb(id, tool);
+    ipcRenderer.on('stream-tool-call', handler);
+    return () => ipcRenderer.removeListener('stream-tool-call', handler);
   },
 
   onStreamEnd: (cb: (id: string, usage: TokenUsage) => void) => {

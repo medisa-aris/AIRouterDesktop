@@ -127,6 +127,15 @@ export interface WorkspaceFile {
   createdAt: number;
 }
 
+/** A tool exposed by an MCP server, bundled into a StreamRequest */
+export interface McpToolDef {
+  serverId: string;
+  serverName: string;
+  name: string;
+  description?: string;
+  inputSchema?: unknown;
+}
+
 export interface StreamRequest {
   id: string;
   conversationId: string;
@@ -136,6 +145,8 @@ export interface StreamRequest {
   systemPrompt?: string;
   maxTokens?: number;
   workspaceId?: string;
+  /** MCP tool definitions to expose to the model this turn */
+  mcpTools?: McpToolDef[];
 }
 
 export interface AppSettings {
@@ -273,6 +284,7 @@ export interface LLMApi {
     availableModels: { id: string; name: string; strengths: string[] }[],
   ) => Promise<{ ok: boolean; rules?: RoutingRule[]; error?: string }>;
   onToken: (cb: (id: string, token: string) => void) => () => void;
+  onToolCall: (cb: (id: string, tool: { toolName: string; serverName: string }) => void) => () => void;
   onStreamEnd: (cb: (id: string, usage: TokenUsage) => void) => () => void;
   onStreamError: (cb: (id: string, err: string) => void) => () => void;
   // Proxy Gateway

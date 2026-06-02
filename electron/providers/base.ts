@@ -1,9 +1,19 @@
+export interface ToolCallChunk {
+  id: string;
+  name: string;
+  input: Record<string, unknown>;
+}
+
 export interface SSEChunk {
   token?: string;
   done?: boolean;
   tokensIn?: number;
   tokensOut?: number;
   error?: string;
+  /** Emitted when the model wants to call an MCP tool */
+  toolCall?: ToolCallChunk;
+  /** 'end_turn' | 'tool_use' | 'tool_calls' | 'stop' */
+  stopReason?: string;
 }
 
 export type OnChunk = (chunk: SSEChunk) => void;

@@ -35,7 +35,8 @@ import {
   startEndpoint, stopEndpoint, stopAllEndpoints, setEventEmitter,
 } from './proxy/server';
 
-import type { ProxyEndpoint, ProxyEvent, McpServer, McpEvent } from '../src/lib/types';
+import type { ProxyEndpoint, ProxyEvent, McpServer, McpEvent, StreamRequest, McpToolDef } from '../src/lib/types';
+import type { ToolCallChunk } from './providers/base';
 
 import { runConnector } from './connectors/index';
 
@@ -46,7 +47,7 @@ import { streamOllama } from './providers/ollama';
 import { cancelStream } from './providers/base';
 import { summarizeBatch } from './summarize';
 
-import type { StreamRequest, TokenUsage, LLMProviderType, Workspace } from '../src/lib/types';
+import type { TokenUsage, LLMProviderType, Workspace } from '../src/lib/types';
 
 // ─────────────────────────────────────────────────────────────
 // SAFETY / ENV
@@ -305,18 +306,175 @@ ipcMain.handle('set-workspace-memory', async (_e, wsPath: string, content: strin
 // STREAM CHAT ENGINE
 // ─────────────────────────────────────────────────────────────
 
-ipcMain.handle('stream-chat', async (event, req: StreamRequest) => {
-  const providerKey = providerForModel(req.modelId);
+// ── Tool-call loop orchestrator ───────────────────────────────────────────────
+// Streams one turn, handles tool calls, feeds results back, loops up to maxIter.
 
-  const providers: any = {
-    claude: streamClaude,
-    openai: streamOpenAI,
-    kimi: streamKimi,
-    ollama: streamOllama,
+async function runStreamWithToolLoop(
+  event: Electron.IpcMainInvokeEvent,
+  req: StreamRequest,
+  providerKey: string,
+  apiKey: string,
+): Promise<void> {
+  const MAX_ITER = 8;
+  const settings = getAllSettings();
+
+  // Build the bound provider function (Ollama needs baseURL injection)
+  function callProvider(
+    r: StreamRequest & { _claudeMessages?: unknown[]; _openaiMessages?: unknown[] },
+    cb: Parameters<typeof streamClaude>[2],
+  ): Promise<void> {
+    if (providerKey === 'ollama') {
+      const base = (settings.ollamaEndpoint || 'http://localhost:11434').replace(/\/$/, '');
+      return streamOllama(apiKey, r, cb, base);
+    }
+    if (providerKey === 'openai') return streamOpenAI(apiKey, r, cb);
+    if (providerKey === 'kimi')   return streamKimi(apiKey, r, cb);
+    return streamClaude(apiKey, r, cb);
+  }
+
+  let responseText = '';
+  let tokensIn     = 0;
+  let tokensOut    = 0;
+
+  // These hold the native-format messages for subsequent tool-loop iterations.
+  // For the first turn we build them from req.messages; for subsequent turns
+  // we append tool-call and tool-result messages in the provider's native format.
+  let claudeMessages: unknown[] | undefined = undefined;
+  let openaiMessages: unknown[] | undefined = undefined;
+
+  for (let iter = 0; iter < MAX_ITER; iter++) {
+    const toolCalls: ToolCallChunk[] = [];
+    let stopReason = 'end_turn';
+    let turnText   = '';
+
+    await callProvider({ ...req, _claudeMessages: claudeMessages, _openaiMessages: openaiMessages }, (chunk) => {
+      if (event.sender.isDestroyed()) return;
+
+      if (chunk.token) {
+        turnText    += chunk.token;
+        responseText += chunk.token;
+        try { event.sender.send('stream-token', req.id, chunk.token); } catch {}
+      }
+      if (chunk.toolCall) toolCalls.push(chunk.toolCall);
+      if (chunk.stopReason) stopReason = chunk.stopReason;
+      if (chunk.done) {
+        tokensIn  += chunk.tokensIn  ?? 0;
+        tokensOut += chunk.tokensOut ?? 0;
+      }
+      if (chunk.error) {
+        event.sender.send('stream-error', req.id, chunk.error);
+      }
+    });
+
+    if (event.sender.isDestroyed()) return;
+
+    const wantsTools = toolCalls.length > 0 &&
+      (stopReason === 'tool_use' || stopReason === 'tool_calls');
+
+    if (!wantsTools) {
+      // Final turn — save and notify renderer
+      break;
+    }
+
+    // Execute each tool call
+    const toolResults: Array<{ id: string; name: string; content: string }> = [];
+    for (const tc of toolCalls) {
+      const toolDef = (req.mcpTools ?? []).find(t => t.name === tc.name);
+      if (!toolDef) {
+        toolResults.push({ id: tc.id, name: tc.name, content: `Error: Tool "${tc.name}" not found in enabled MCP servers` });
+        continue;
+      }
+
+      // Notify renderer that a tool is being called
+      try {
+        event.sender.send('stream-tool-call', req.id, { toolName: tc.name, serverName: toolDef.serverName });
+      } catch {}
+
+      const result = await callTool(toolDef.serverId, tc.name, tc.input);
+      const content = result.ok
+        ? (typeof result.result === 'string' ? result.result : JSON.stringify(result.result))
+        : `Error: ${result.error ?? 'Tool call failed'}`;
+      toolResults.push({ id: tc.id, name: tc.name, content });
+    }
+
+    // Build provider-specific next-turn messages
+    if (providerKey === 'claude') {
+      const base: unknown[] = claudeMessages
+        ?? req.messages.map(m => ({ role: m.role, content: m.content }));
+      claudeMessages = [
+        ...base,
+        // Assistant message with tool_use blocks
+        {
+          role: 'assistant',
+          content: toolCalls.map(tc => ({ type: 'tool_use', id: tc.id, name: tc.name, input: tc.input })),
+        },
+        // User message with tool_result blocks
+        {
+          role: 'user',
+          content: toolResults.map(tr => ({
+            type: 'tool_result',
+            tool_use_id: tr.id,
+            content: tr.content,
+          })),
+        },
+      ];
+    } else {
+      // OpenAI-compatible (openai, kimi, ollama)
+      const systemMsg = req.systemPrompt ? [{ role: 'system', content: req.systemPrompt }] : [];
+      const base: unknown[] = openaiMessages
+        ?? [...systemMsg, ...req.messages.map(m => ({ role: m.role, content: m.content }))];
+      openaiMessages = [
+        ...base,
+        // Assistant message with tool_calls
+        {
+          role: 'assistant',
+          content: turnText || null,
+          tool_calls: toolCalls.map(tc => ({
+            id: tc.id, type: 'function',
+            function: { name: tc.name, arguments: JSON.stringify(tc.input) },
+          })),
+        },
+        // One tool message per result
+        ...toolResults.map(tr => ({
+          role: 'tool',
+          tool_call_id: tr.id,
+          content: tr.content,
+        })),
+      ];
+    }
+  }
+
+  // Save conversation + usage
+  const costUsd = calcModelCost(req.modelId, tokensIn, tokensOut);
+  const usage: TokenUsage = {
+    modelId: req.modelId as LLMProviderType,
+    tokensIn, tokensOut, costUsd,
+    conversationId: req.conversationId,
+    timestamp: Date.now(),
   };
 
-  const providerFn = providers[providerKey];
-  if (!providerFn) {
+  const title = req.messages.find(m => m.role === 'user')?.content.slice(0, 60) ?? 'New chat';
+  saveConversationWithWorkspace(req.conversationId, title, req.workspaceId);
+
+  const lastUser = [...req.messages].reverse().find(m => m.role === 'user');
+  if (lastUser) {
+    saveMessage({ id: req.userMessageId ?? randomUUID(), conversationId: req.conversationId, role: 'user', content: lastUser.content });
+  }
+
+  appendUsage(usage);
+  saveMessage({
+    id: randomUUID(), conversationId: req.conversationId,
+    role: 'assistant', content: responseText,
+    modelId: req.modelId, tokensIn, tokensOut, costUsd,
+  });
+
+  event.sender.send('stream-end', req.id, usage);
+}
+
+ipcMain.handle('stream-chat', async (event, req: StreamRequest) => {
+  const providerKey = providerForModel(req.modelId);
+  const validKeys = ['claude', 'openai', 'kimi', 'ollama'];
+  if (!validKeys.includes(providerKey)) {
     event.sender.send('stream-error', req.id, 'No provider found');
     return;
   }
@@ -327,79 +485,7 @@ ipcMain.handle('stream-chat', async (event, req: StreamRequest) => {
     return;
   }
 
-  // For Ollama, resolve the configured endpoint and bind it into the call
-  const boundProviderFn = providerKey === 'ollama'
-    ? (k: string, r: StreamRequest, cb: Parameters<typeof streamOllama>[2]) => {
-        const settings = getAllSettings();
-        const base = (settings.ollamaEndpoint || 'http://localhost:11434').replace(/\/$/, '');
-        return streamOllama(k, r, cb, base);
-      }
-    : providerFn;
-
-  let responseText = '';
-  let tokensIn = 0;
-  let tokensOut = 0;
-
-  await boundProviderFn(apiKey, req, (chunk: any) => {
-    if (event.sender.isDestroyed()) return;
-
-    if (chunk.token) {
-      responseText += chunk.token;
-      try {
-        event.sender.send('stream-token', req.id, chunk.token);
-      } catch {}
-    }
-
-    if (chunk.done) {
-      tokensIn = chunk.tokensIn ?? 0;
-      tokensOut = chunk.tokensOut ?? 0;
-
-      const costUsd = calcModelCost(req.modelId, tokensIn, tokensOut);
-
-      const usage: TokenUsage = {
-        modelId: req.modelId as LLMProviderType,
-        tokensIn,
-        tokensOut,
-        costUsd,
-        conversationId: req.conversationId,
-        timestamp: Date.now(),
-      };
-
-      const title =
-        req.messages.find(m => m.role === 'user')?.content.slice(0, 60) ?? 'New chat';
-
-      saveConversationWithWorkspace(req.conversationId, title, req.workspaceId);
-
-      const lastUser = [...req.messages].reverse().find(m => m.role === 'user');
-      if (lastUser) {
-        saveMessage({
-          id: req.userMessageId ?? randomUUID(),
-          conversationId: req.conversationId,
-          role: 'user',
-          content: lastUser.content,
-        });
-      }
-
-      appendUsage(usage);
-
-      saveMessage({
-        id: randomUUID(),
-        conversationId: req.conversationId,
-        role: 'assistant',
-        content: responseText,
-        modelId: req.modelId,
-        tokensIn,
-        tokensOut,
-        costUsd,
-      });
-
-      event.sender.send('stream-end', req.id, usage);
-    }
-
-    if (chunk.error) {
-      event.sender.send('stream-error', req.id, chunk.error);
-    }
-  });
+  await runStreamWithToolLoop(event, req, providerKey, apiKey);
 });
 
 // ─────────────────────────────────────────────────────────────
