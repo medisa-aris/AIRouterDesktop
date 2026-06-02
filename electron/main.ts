@@ -318,6 +318,13 @@ async function runStreamWithToolLoop(
   const MAX_ITER = 8;
   const settings = getAllSettings();
 
+  // Resolve the actual API model ID from the model registry.
+  // This overrides any hardcoded MODEL_MAP inside providers so the user's
+  // configured apiModelId (e.g. 'gpt-5', 'claude-opus-4-5') is always used.
+  const allModels   = listModels();
+  const modelDef    = allModels.find(m => m.id === req.modelId);
+  const apiModelId  = modelDef?.apiModelId ?? req.modelId;
+
   // Build the bound provider function (Ollama needs baseURL injection)
   function callProvider(
     r: StreamRequest & { _claudeMessages?: unknown[]; _openaiMessages?: unknown[] },
@@ -327,9 +334,11 @@ async function runStreamWithToolLoop(
       const base = (settings.ollamaEndpoint || 'http://localhost:11434').replace(/\/$/, '');
       return streamOllama(apiKey, r, cb, base);
     }
-    if (providerKey === 'openai') return streamOpenAI(apiKey, r, cb);
+    // Pass apiModelId as modelOverride so providers use the DB value, not MODEL_MAP
+    if (providerKey === 'openai') return streamOpenAI(apiKey, r, cb, undefined, apiModelId);
     if (providerKey === 'kimi')   return streamKimi(apiKey, r, cb);
-    return streamClaude(apiKey, r, cb);
+    // For Claude: inject _apiModelId into the request
+    return streamClaude(apiKey, { ...r, _apiModelId: apiModelId } as any, cb);
   }
 
   let responseText = '';
@@ -391,9 +400,18 @@ async function runStreamWithToolLoop(
       } catch {}
 
       const result = await callTool(toolDef.serverId, tc.name, tc.input);
-      const content = result.ok
+      let content = result.ok
         ? (typeof result.result === 'string' ? result.result : JSON.stringify(result.result))
         : `Error: ${result.error ?? 'Tool call failed'}`;
+
+      // Cap tool results at 6 000 chars to prevent token overflow.
+      // Large results (screenshots as base64, full DOM dumps, etc.) can easily
+      // exceed 200K tokens and trigger rate-limit errors.
+      const MAX_RESULT_CHARS = 6_000;
+      if (content.length > MAX_RESULT_CHARS) {
+        content = content.slice(0, MAX_RESULT_CHARS)
+          + `\n\n[… result truncated at ${MAX_RESULT_CHARS} chars to stay within token limits]`;
+      }
       toolResults.push({ id: tc.id, name: tc.name, content });
     }
 

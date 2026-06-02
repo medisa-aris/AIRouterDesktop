@@ -19,11 +19,12 @@ function toClaudeMessages(messages: Array<{ role: string; content: unknown }>): 
 
 export async function streamClaude(
   apiKey: string,
-  req: StreamRequest & { _claudeMessages?: unknown[] },
+  req: StreamRequest & { _claudeMessages?: unknown[]; _apiModelId?: string },
   onChunk: OnChunk,
 ): Promise<void> {
   const ac = registerStream(req.id);
-  const modelName = MODEL_MAP[req.modelId] ?? 'claude-sonnet-4-5';
+  // _apiModelId (set by main.ts from the model registry) takes priority over MODEL_MAP
+  const modelName = req._apiModelId ?? MODEL_MAP[req.modelId] ?? 'claude-sonnet-4-5';
 
   // Build tools array from MCP tool definitions
   const tools = (req.mcpTools ?? []).map(t => ({
