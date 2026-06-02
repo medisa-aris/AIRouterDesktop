@@ -100,6 +100,7 @@ const App: React.FC = () => {
           onSelectConversation={handleSelectConversation}
           activeWorkspace={activeWorkspace}
           onSetActiveWorkspace={handleSetActiveWorkspace}
+          visible={active === 'chat'}
         />
       </div>
       {active === 'config' && (

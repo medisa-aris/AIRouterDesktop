@@ -715,6 +715,17 @@ export function updateConversationTitle(id: string, title: string): void {
   db.prepare(`UPDATE conversations SET title = ? WHERE id = ?`).run(title, id);
 }
 
+// Delete all but the first `keepCount` messages of a conversation (chronological order).
+// Used by chat "edit prompt & regenerate" to drop the edited turn onward.
+export function deleteMessagesFrom(conversationId: string, keepCount: number): void {
+  db.prepare(
+    `DELETE FROM messages WHERE conversation_id = ? AND id IN (
+       SELECT id FROM messages WHERE conversation_id = ?
+       ORDER BY created_at ASC, rowid ASC
+       LIMIT -1 OFFSET ?)`
+  ).run(conversationId, conversationId, keepCount);
+}
+
 export function saveConversationWithWorkspace(id: string, title: string, workspaceId?: string | null): void {
   db.prepare(
     `INSERT INTO conversations (id, title, workspace_id)

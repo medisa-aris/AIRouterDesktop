@@ -232,6 +232,7 @@ export interface LLMApi {
   getMessages: (conversationId: string) => Promise<StoredMessage[]>;
   renameConversation: (id: string, title: string) => Promise<void>;
   deleteConversation: (id: string) => Promise<void>;
+  truncateMessages: (conversationId: string, keepCount: number) => Promise<void>;
   listWorkspaces: () => Promise<Workspace[]>;
   createWorkspace: (name: string, path: string) => Promise<Workspace>;
   deleteWorkspace: (id: string) => Promise<void>;

@@ -18,6 +18,8 @@ const api: LLMApi = {
   getMessages: (conversationId: string) => ipcRenderer.invoke('get-messages', conversationId),
   renameConversation: (id: string, title: string) => ipcRenderer.invoke('rename-conversation', id, title),
   deleteConversation: (id: string) => ipcRenderer.invoke('delete-conversation', id),
+  truncateMessages: (conversationId: string, keepCount: number) =>
+    ipcRenderer.invoke('truncate-messages', conversationId, keepCount),
   listWorkspaces: (): Promise<Workspace[]> => ipcRenderer.invoke('list-workspaces'),
   createWorkspace: (name: string, path: string): Promise<Workspace> => ipcRenderer.invoke('create-workspace', name, path),
   deleteWorkspace: (id: string): Promise<void> => ipcRenderer.invoke('delete-workspace', id),

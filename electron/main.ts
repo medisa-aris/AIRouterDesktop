@@ -13,6 +13,7 @@ import {
   initDb, getAllApiKeysMasked, setApiKey, getApiKeyRaw, getAllSettings, setSettings,
   appendUsage, getMonthlyUsage, resetUsage, saveConversationWithWorkspace,
   saveMessage, listConversations, getMessages, updateConversationTitle, deleteConversation,
+  deleteMessagesFrom,
   listWorkspaces, createWorkspaceRecord, updateWorkspaceLastOpened, deleteWorkspaceRecord,
   providerForModel, calcModelCost,
   listModels, createModel, updateModel, deleteModel,
@@ -406,6 +407,9 @@ ipcMain.handle('update-conversation-title', (_e, id: string, title: string) =>
 );
 
 ipcMain.handle('delete-conversation', (_e, id: string) => deleteConversation(id));
+
+ipcMain.handle('truncate-messages', (_e, conversationId: string, keepCount: number) =>
+  deleteMessagesFrom(conversationId, keepCount));
 
 // ─────────────────────────────────────────────────────────────
 // MODEL & CONNECTOR CONFIG IPC
