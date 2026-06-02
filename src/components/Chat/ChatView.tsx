@@ -1302,33 +1302,36 @@ const ChatView: React.FC<ChatViewProps> = ({
                 )}
               </div>
 
-              {/* MCP "+" button — always shown; popover shows empty state if no servers */}
+              {/* MCP ⚡ button — blue when ≥1 server selected; badge shows count */}
+              {(() => {
+                const mcpCount = mcpServers.filter((s) =>
+                  mcpConvOverride[s.id] ?? mcpWorkspaceState[s.id] ?? s.enabledGlobal
+                ).length;
+                const mcpActive = mcpCount > 0;
+                return (
               <div style={{ position: 'relative', flex: '0 0 auto' }}>
                   <button
-                    className={'btn icon' + (mcpPopoverOpen ? ' accent' : ' subtle')}
-                    title="MCP servers for this conversation"
+                    className={'btn icon' + (mcpActive || mcpPopoverOpen ? ' accent' : ' subtle')}
+                    title={mcpActive ? `${mcpCount} MCP server(s) active` : 'MCP servers for this conversation'}
                     onClick={() => setMcpPopoverOpen((v) => !v)}
                     style={{ fontSize: 13 }}
                   >
                     ⚡
                   </button>
-                  {/* Badge: enabled MCP count */}
-                  {(() => {
-                    const count = mcpServers.filter((s) =>
-                      mcpConvOverride[s.id] ?? mcpWorkspaceState[s.id] ?? s.enabledGlobal
-                    ).length;
-                    return count > 0 ? (
-                      <span style={{
-                        position: 'absolute', top: 2, right: 2,
-                        minWidth: 14, height: 14, borderRadius: 7,
-                        background: 'var(--accent, #0078D4)', border: '1.5px solid var(--card)',
-                        fontSize: 8.5, fontWeight: 700, color: '#fff',
-                        display: 'flex', alignItems: 'center', justifyContent: 'center',
-                        lineHeight: 1, padding: '0 2px',
-                        pointerEvents: 'none',
-                      }}>{count}</span>
-                    ) : null;
-                  })()}
+                  {/* Badge — white bg + accent text when button is blue so it stays visible */}
+                  {mcpCount > 0 && (
+                    <span style={{
+                      position: 'absolute', top: 2, right: 2,
+                      minWidth: 14, height: 14, borderRadius: 7,
+                      background: mcpActive ? '#fff' : 'var(--accent)',
+                      border: '1.5px solid var(--card)',
+                      fontSize: 8.5, fontWeight: 700,
+                      color: mcpActive ? 'var(--accent)' : '#fff',
+                      display: 'flex', alignItems: 'center', justifyContent: 'center',
+                      lineHeight: 1, padding: '0 2px',
+                      pointerEvents: 'none',
+                    }}>{mcpCount}</span>
+                  )}
                   {/* MCP popover */}
                   {mcpPopoverOpen && (
                     <div ref={mcpPopoverRef} className="attach-panel" style={{ bottom: '100%', top: 'auto', marginBottom: 8, minWidth: 240, maxHeight: 320, overflowY: 'auto' }}>
@@ -1368,6 +1371,8 @@ const ChatView: React.FC<ChatViewProps> = ({
                     </div>
                   )}
                 </div>
+              );
+              })()}
 
               <textarea
                 ref={composerRef}
