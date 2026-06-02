@@ -81,49 +81,110 @@ const McpTab: React.FC = () => {
     }
   };
 
+  // Export — uses native Electron save dialog when running in Electron,
+  // falls back to browser download when running in dev/browser preview.
   const handleExport = async () => {
-    const res = await window.llmApi?.exportMcpRegistry?.() ?? { ok: false, error: 'Not available' };
-    if (res.ok) showToast(`✅ Exported to ${res.filePath}`);
-    else showToast(`❌ Export failed${res.error ? ': ' + res.error : ''}`);
+    if (window.llmApi?.exportMcpRegistry) {
+      // Electron path
+      const res = await window.llmApi.exportMcpRegistry();
+      if (res.ok) showToast(`✅ Exported to ${res.filePath ?? 'file'}`);
+      else showToast(`❌ Export failed${res.error ? ': ' + res.error : ''}`);
+    } else {
+      // Browser fallback — download via <a> tag
+      const redacted = servers.map((s) => ({ ...s, authHeader: s.authHeader ? '[REDACTED]' : undefined, env: {} }));
+      const blob = new Blob([JSON.stringify(redacted, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = 'mcp-registry.json'; a.click();
+      URL.revokeObjectURL(url);
+      showToast('✅ Exported mcp-registry.json');
+    }
   };
 
+  // Import — uses native Electron file picker when running in Electron,
+  // falls back to browser <input type="file"> when running in dev/browser preview.
   const handleImport = async () => {
-    const res = await window.llmApi?.importMcpRegistry?.() ?? { ok: false, added: 0, skipped: 0, error: 'Not available' };
-    if (res.ok) {
-      showToast(`✅ Added ${res.added} · Skipped ${res.skipped}`);
-      await loadData();
+    if (window.llmApi?.importMcpRegistry) {
+      // Electron path
+      const res = await window.llmApi.importMcpRegistry();
+      if (res.ok) {
+        showToast(`✅ Added ${res.added} · Skipped ${res.skipped}`);
+        await loadData();
+      } else if (res.error !== undefined) {
+        showToast(`❌ Import failed${res.error ? ': ' + res.error : ''}`);
+      }
+      // canceled returns ok:false but no error — silently ignore
     } else {
-      showToast(`❌ Import failed${res.error ? ': ' + res.error : ''}`);
+      // Browser fallback — <input type="file">
+      const input = document.createElement('input');
+      input.type = 'file'; input.accept = '.json,application/json';
+      input.onchange = async () => {
+        const file = input.files?.[0]; if (!file) return;
+        try {
+          const text = await file.text();
+          const incoming = JSON.parse(text) as McpServer[];
+          // Merge: add only servers not already present by name
+          const existingNames = new Set(servers.map((s) => s.name));
+          const toAdd = incoming.filter((s) => !existingNames.has(s.name));
+          const skipped = incoming.length - toAdd.length;
+          // In browser we can't persist — just update local state for preview
+          if (toAdd.length > 0) setServers((prev) => [...prev, ...toAdd]);
+          showToast(`✅ Added ${toAdd.length} · Skipped ${skipped} (preview only — save in Electron to persist)`);
+        } catch {
+          showToast('❌ Import failed: invalid JSON file');
+        }
+      };
+      input.click();
     }
   };
 
   return (
-    <div className="tab-content" style={{ padding: '16px 24px' }}>
-      {/* Header row */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
-        <h2 style={{ margin: 0, flex: 1, fontSize: 16, fontWeight: 600 }}>MCP Servers</h2>
-        <button className="btn subtle" style={{ fontSize: 12 }} onClick={handleImport}>Import</button>
-        <button className="btn subtle" style={{ fontSize: 12 }} onClick={handleExport}>Export</button>
-        <button className="btn accent" style={{ fontSize: 12 }} onClick={() => setEditTarget('new')}>+ Add Server</button>
+    <div className="page-scroll" style={{ padding: '4px 0' }}>
+      {/* Page header — matches app page-head style */}
+      <div className="page-head" style={{ paddingBottom: 0 }}>
+        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+          <div>
+            <h1 className="page-title" style={{ marginBottom: 4 }}>MCP Servers</h1>
+            <p className="page-sub" style={{ marginBottom: 0 }}>
+              Register Model Context Protocol servers to give AI models access to external tools.
+              The <strong>topology diagram</strong> below shows live connection status — click{' '}
+              <em>Hide / Show Topology</em> to toggle it.
+              Enable MCP globally in <strong>General → MCP Integration</strong>.
+            </p>
+          </div>
+          <div style={{ display: 'flex', gap: 6, flex: '0 0 auto', paddingTop: 4 }}>
+            <button className="btn subtle" onClick={handleImport}>Import</button>
+            <button className="btn subtle" onClick={handleExport}>Export</button>
+            <button className="btn accent" onClick={() => setEditTarget('new')}>+ Add Server</button>
+          </div>
+        </div>
       </div>
 
+      <div style={{ padding: '0 28px' }}>
+
+      {/* Toast notification */}
       {toast && (
-        <div style={{ padding: '8px 12px', borderRadius: 6, background: 'var(--surface-alt, #f0f0f0)', marginBottom: 12, fontSize: 13 }}>
+        <div style={{
+          padding: '9px 14px', borderRadius: 7, marginBottom: 14, fontSize: 13,
+          background: toast.startsWith('✅') ? 'color-mix(in oklch, #107c41 10%, var(--card))' : 'color-mix(in oklch, var(--critical, #c42b1c) 10%, var(--card))',
+          border: `1px solid ${toast.startsWith('✅') ? '#107c41' : 'var(--critical, #c42b1c)'}33`,
+          color: toast.startsWith('✅') ? '#107c41' : 'var(--critical, #c42b1c)',
+        }}>
           {toast}
         </div>
       )}
 
       {/* Topology viz */}
-      <div style={{ marginBottom: 12 }}>
+      <div style={{ marginBottom: 16 }}>
         <button
           className="btn subtle"
-          style={{ fontSize: 12, marginBottom: 6 }}
+          style={{ fontSize: 12, marginBottom: 8 }}
           onClick={() => setCollapsed((v) => !v)}
         >
           {collapsed ? '▶ Show Topology' : '▼ Hide Topology'}
         </button>
         {!collapsed && (
-          <div style={{ border: '1px solid var(--border, #e5e7eb)', borderRadius: 8, padding: 12, background: 'var(--surface, #fff)' }}>
+          <div style={{ border: '1px solid var(--divider)', borderRadius: 8, padding: 12, background: 'var(--mica-tint, var(--card))' }}>
             <McpTopology servers={servers} statusMap={statusMap} />
           </div>
         )}
@@ -192,6 +253,8 @@ const McpTab: React.FC = () => {
           onClose={() => setEditTarget(null)}
         />
       )}
+
+      </div>{/* /padding wrapper */}
     </div>
   );
 };

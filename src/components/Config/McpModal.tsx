@@ -1,10 +1,27 @@
 import React, { useState } from 'react';
+import Icon from '../Icons';
 import type { McpServer, McpTransport } from '../../lib/types';
 
 interface Props {
   server?: McpServer;
   onSave: (server: McpServer) => void;
   onClose: () => void;
+}
+
+function Field({ label, error, children, hint }: {
+  label: string;
+  error?: string;
+  hint?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="mf-field">
+      <div className="mf-label">{label}</div>
+      {children}
+      {hint && <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginTop: 3 }}>{hint}</div>}
+      {error && <div className="mf-error">{error}</div>}
+    </div>
+  );
 }
 
 function parseArgs(raw: string): string[] {
@@ -38,22 +55,22 @@ const McpModal: React.FC<Props> = ({ server, onSave, onClose }) => {
   const [authHeader, setAuthHeader]   = useState(server?.authHeader ?? '');
   const [enabledGlobal, setEnabledGlobal] = useState(server?.enabledGlobal ?? true);
   const [saving, setSaving]           = useState(false);
-  const [error, setError]             = useState<string | null>(null);
+  const [errors, setErrors]           = useState<Record<string, string>>({});
   const [testResult, setTestResult]   = useState<string | null>(null);
   const [testing, setTesting]         = useState(false);
 
-  const validate = (): string | null => {
-    if (!name.trim()) return 'Name is required.';
-    if (transport === 'stdio' && !command.trim()) return 'Command is required for stdio transport.';
-    if (transport === 'http' && !url.trim()) return 'URL is required for http transport.';
-    return null;
+  const validate = (): boolean => {
+    const errs: Record<string, string> = {};
+    if (!name.trim()) errs.name = 'Name is required.';
+    if (transport === 'stdio' && !command.trim()) errs.command = 'Command is required for stdio transport.';
+    if (transport === 'http' && !url.trim()) errs.url = 'URL is required for http transport.';
+    setErrors(errs);
+    return Object.keys(errs).length === 0;
   };
 
   const handleSave = async () => {
-    const err = validate();
-    if (err) { setError(err); return; }
+    if (!validate()) return;
     setSaving(true);
-    setError(null);
     const now = Math.floor(Date.now() / 1000);
     const built: McpServer = {
       id:            server?.id ?? crypto.randomUUID(),
@@ -70,12 +87,12 @@ const McpModal: React.FC<Props> = ({ server, onSave, onClose }) => {
       createdAt:     server?.createdAt ?? now,
       updatedAt:     now,
     };
-    const res = await window.llmApi.saveMcpServer(built);
+    const res = await window.llmApi?.saveMcpServer?.(built) ?? { ok: true };
     setSaving(false);
-    if (res.ok) {
+    if (res.ok !== false) {
       onSave(built);
     } else {
-      setError(res.error ?? 'Failed to save server.');
+      setErrors({ _general: res.error ?? 'Failed to save server.' });
     }
   };
 
@@ -83,142 +100,165 @@ const McpModal: React.FC<Props> = ({ server, onSave, onClose }) => {
     if (!server?.id) { setTestResult('Save the server first, then test.'); return; }
     setTesting(true);
     setTestResult(null);
-    const res = await window.llmApi.testMcpServer(server.id);
+    const res = await window.llmApi?.testMcpServer?.(server.id) ?? { ok: false, error: 'Not available in browser' };
     setTesting(false);
-    if (res.ok) {
-      setTestResult(`✅ Connected — ${res.toolCount ?? 0} tool(s) discovered.`);
-    } else {
-      setTestResult(`❌ ${res.error ?? 'Connection failed'}`);
-    }
+    setTestResult(res.ok ? `✅ Connected — ${res.toolCount ?? 0} tool(s) discovered.` : `❌ ${res.error ?? 'Connection failed'}`);
   };
 
   return (
     <div className="model-form-overlay" onClick={onClose}>
-      <div className="model-form-card" style={{ maxWidth: 560 }} onClick={(e) => e.stopPropagation()}>
+      <div className="model-form-card" style={{ maxWidth: 540, width: '90vw' }} onClick={(e) => e.stopPropagation()}>
+
+        {/* Header */}
         <div className="model-form-head">
-          <h2>{isNew ? 'Add MCP Server' : 'Edit MCP Server'}</h2>
-          <button className="btn subtle btn icon" onClick={onClose}>✕</button>
+          <span>{isNew ? 'Add MCP Server' : `Edit — ${server.name}`}</span>
+          <button className="btn subtle btn-icon" onClick={onClose}>
+            <Icon name="x" size={14} />
+          </button>
         </div>
 
-        <div className="model-form-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          {/* Name */}
-          <label className="field-label">
-            Name <span style={{ color: 'var(--danger, #e53e3e)' }}>*</span>
+        {/* Body */}
+        <div className="model-form-body">
+
+          {errors._general && (
+            <div style={{ padding: '8px 12px', background: 'var(--critical-bg, #fff0f0)', color: 'var(--critical, #c42b1c)', borderRadius: 6, fontSize: 13 }}>
+              {errors._general}
+            </div>
+          )}
+
+          {/* Name + Description row */}
+          <Field label="Name *" error={errors.name}>
             <input
-              className="field-input"
+              className="input"
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="e.g. Filesystem MCP"
+              autoFocus
             />
-          </label>
+          </Field>
 
-          {/* Description */}
-          <label className="field-label">
-            Description
+          <Field label="Description">
             <input
-              className="field-input"
+              className="input"
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder="What does this server provide?"
             />
-          </label>
+          </Field>
 
-          {/* Transport */}
-          <div className="field-label">
-            Transport
-            <div style={{ display: 'flex', gap: 16, marginTop: 6 }}>
+          {/* Transport selector */}
+          <div className="mf-field">
+            <div className="mf-label">Transport</div>
+            <div style={{ display: 'flex', gap: 20, marginTop: 4 }}>
               {(['stdio', 'http'] as McpTransport[]).map((t) => (
-                <label key={t} style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
-                  <input type="radio" name="transport" value={t} checked={transport === t}
-                    onChange={() => setTransport(t)} />
-                  {t === 'stdio' ? 'stdio (local process)' : 'HTTP / SSE (remote)'}
+                <label key={t} style={{ display: 'flex', alignItems: 'center', gap: 7, cursor: 'pointer', fontSize: 13.5 }}>
+                  <input
+                    type="radio"
+                    name="mcp-transport"
+                    value={t}
+                    checked={transport === t}
+                    onChange={() => setTransport(t)}
+                    style={{ accentColor: 'var(--accent)', width: 15, height: 15 }}
+                  />
+                  {t === 'stdio' ? 'stdio  (local process)' : 'HTTP / SSE  (remote URL)'}
                 </label>
               ))}
             </div>
           </div>
 
-          {/* stdio fields */}
-          {transport === 'stdio' && (<>
-            <label className="field-label">
-              Command <span style={{ color: 'var(--danger, #e53e3e)' }}>*</span>
-              <input
-                className="field-input"
-                value={command}
-                onChange={(e) => setCommand(e.target.value)}
-                placeholder="e.g. npx @modelcontextprotocol/server-filesystem"
-              />
-            </label>
-            <label className="field-label">
-              Args <span style={{ opacity: 0.5, fontWeight: 400 }}>(space-separated)</span>
-              <input
-                className="field-input"
-                value={argsRaw}
-                onChange={(e) => setArgsRaw(e.target.value)}
-                placeholder="e.g. /home/user/docs"
-              />
-            </label>
-            <label className="field-label">
-              Env <span style={{ opacity: 0.5, fontWeight: 400 }}>(KEY=VALUE lines)</span>
-              <textarea
-                className="field-input"
-                rows={3}
-                value={envRaw}
-                onChange={(e) => setEnvRaw(e.target.value)}
-                placeholder={'API_KEY=abc123\nDEBUG=1'}
-                style={{ resize: 'vertical' }}
-              />
-            </label>
-          </>)}
+          {/* stdio-specific fields */}
+          {transport === 'stdio' && (
+            <>
+              <Field label="Command *" error={errors.command}
+                hint="Full command to launch the server, e.g. npx @modelcontextprotocol/server-filesystem">
+                <input
+                  className="input"
+                  value={command}
+                  onChange={(e) => setCommand(e.target.value)}
+                  placeholder="npx @modelcontextprotocol/server-filesystem"
+                />
+              </Field>
 
-          {/* http fields */}
-          {transport === 'http' && (<>
-            <label className="field-label">
-              URL <span style={{ color: 'var(--danger, #e53e3e)' }}>*</span>
-              <input
-                className="field-input"
-                type="url"
-                value={url}
-                onChange={(e) => setUrl(e.target.value)}
-                placeholder="https://mcp.example.com/sse"
-              />
-            </label>
-            <label className="field-label">
-              Auth Header <span style={{ opacity: 0.5, fontWeight: 400 }}>(optional)</span>
-              <input
-                className="field-input"
-                type="password"
-                value={authHeader}
-                onChange={(e) => setAuthHeader(e.target.value)}
-                placeholder="Bearer sk-..."
-              />
-            </label>
-          </>)}
+              <Field label="Args" hint="Space-separated arguments passed after the command">
+                <input
+                  className="input"
+                  value={argsRaw}
+                  onChange={(e) => setArgsRaw(e.target.value)}
+                  placeholder="/home/user/docs  /home/user/projects"
+                />
+              </Field>
+
+              <Field label="Environment variables" hint="One KEY=VALUE per line. Values are stored locally and never logged.">
+                <textarea
+                  className="input"
+                  rows={3}
+                  value={envRaw}
+                  onChange={(e) => setEnvRaw(e.target.value)}
+                  placeholder={'API_KEY=abc123\nDEBUG=1'}
+                />
+              </Field>
+            </>
+          )}
+
+          {/* HTTP-specific fields */}
+          {transport === 'http' && (
+            <>
+              <Field label="URL *" error={errors.url}>
+                <input
+                  className="input"
+                  type="url"
+                  value={url}
+                  onChange={(e) => setUrl(e.target.value)}
+                  placeholder="https://mcp.example.com/sse"
+                />
+              </Field>
+
+              <Field label="Authorization header" hint="Optional. Value sent as the Authorization header. Stored locally, never exported.">
+                <input
+                  className="input"
+                  type="password"
+                  value={authHeader}
+                  onChange={(e) => setAuthHeader(e.target.value)}
+                  placeholder="Bearer sk-..."
+                />
+              </Field>
+            </>
+          )}
 
           {/* Enable globally */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 2 }}>
             <div
               className={'toggle' + (enabledGlobal ? ' on' : '')}
               onClick={() => setEnabledGlobal((v) => !v)}
               role="switch"
               aria-checked={enabledGlobal}
             />
-            <span style={{ fontSize: 13 }}>Enable globally</span>
+            <span style={{ fontSize: 13.5, color: 'var(--text-primary)' }}>Enable globally</span>
+            <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>— tools available to all conversations</span>
           </div>
 
-          {error && <p style={{ color: 'var(--danger, #e53e3e)', fontSize: 13, margin: 0 }}>{error}</p>}
-          {testResult && <p style={{ fontSize: 13, margin: 0 }}>{testResult}</p>}
+          {/* Test result */}
+          {testResult && (
+            <div style={{
+              padding: '8px 12px', borderRadius: 6, fontSize: 13,
+              background: testResult.startsWith('✅') ? 'var(--success-bg, #f0fff4)' : 'var(--critical-bg, #fff0f0)',
+              color: testResult.startsWith('✅') ? 'var(--success, #107c41)' : 'var(--critical, #c42b1c)',
+            }}>
+              {testResult}
+            </div>
+          )}
         </div>
 
-        <div className="model-form-foot" style={{ display: 'flex', gap: 8 }}>
+        {/* Footer */}
+        <div className="model-form-foot">
           {!isNew && (
-            <button className="btn subtle" onClick={handleTest} disabled={testing}>
-              {testing ? 'Testing…' : 'Test Connection'}
+            <button className="btn subtle" onClick={handleTest} disabled={testing} style={{ marginRight: 'auto' }}>
+              {testing ? 'Testing…' : 'Test connection'}
             </button>
           )}
-          <div style={{ flex: 1 }} />
           <button className="btn" onClick={onClose}>Cancel</button>
           <button className="btn accent" onClick={handleSave} disabled={saving}>
-            {saving ? 'Saving…' : isNew ? 'Add Server' : 'Save'}
+            {saving ? 'Saving…' : isNew ? 'Add Server' : 'Save changes'}
           </button>
         </div>
       </div>
