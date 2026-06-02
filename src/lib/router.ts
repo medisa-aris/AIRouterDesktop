@@ -207,7 +207,8 @@ export function evaluateRules(
       matchesCondition(cond, text, category, targetModel),
     );
 
-    if (matches) {
+    // Only fire the rule if the target model is actually available (enabled + has API key)
+    if (matches && targetModel) {
       // Build a RoutingDecision with the rule's target ranked first
       const ranked: RankedModel[] = [
         { id: rule.targetModelId as LLMProviderType, score: 100, conf: 100, reasons: [`rule: ${rule.name}`] },

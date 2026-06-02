@@ -20,6 +20,7 @@ interface ChatViewProps {
   onSelectConversation: (id: string) => void;
   activeWorkspace?: Workspace | null;
   onSetActiveWorkspace?: (ws: Workspace | null) => void;
+  visible?: boolean;
 }
 
 function modelById(models: ModelDef[], id: string): ModelDef | undefined {
@@ -94,6 +95,7 @@ const ChatView: React.FC<ChatViewProps> = ({
   onSelectConversation,
   activeWorkspace = null,
   onSetActiveWorkspace,
+  visible = true,
 }) => {
   // ── Core chat state ─────────────────────────────────────────────────────────
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -125,6 +127,7 @@ const ChatView: React.FC<ChatViewProps> = ({
   const [summaryLoadingIdx, setSummaryLoadingIdx] = useState<number | null>(null);
   const [summarySuccessIdx, setSummarySuccessIdx] = useState<number | null>(null);
   const [summaryDupeIdx, setSummaryDupeIdx] = useState<number | null>(null);
+  const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
 
   // ── UI visibility & sizing ──────────────────────────────────────────────────
   const [showConvList, setShowConvList] = useState(
@@ -154,14 +157,17 @@ const ChatView: React.FC<ChatViewProps> = ({
   const cleanupRef = useRef<Array<() => void>>([]);
   const streamTextRef = useRef('');
   const activeStreamIdRef = useRef<string | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
 
-  // ── Load on mount ───────────────────────────────────────────────────────────
+  // ── Load on mount and whenever the chat view becomes visible ────────────────
+  // Settings must be re-fetched each time the user navigates back from Config,
+  // otherwise stale enabledModels would include models the user just disabled.
   useEffect(() => {
-    if (!window.llmApi) return;
+    if (!visible || !window.llmApi) return;
     window.llmApi.getApiKeys().then(setConfiguredKeys).catch(() => {});
     window.llmApi.getSettings().then(setSettings).catch(() => {});
     window.llmApi.getConnectorConfig().then(setConnectorConfig).catch(() => {});
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [visible]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const refreshBudget = useCallback(() => {
     if (!window.llmApi) return;
@@ -634,6 +640,28 @@ const ChatView: React.FC<ChatViewProps> = ({
     if (id === conversationId) onNewConversation();
   };
 
+  // ── Copy a message to the clipboard ─────────────────────────────────────────
+  const handleCopyMessage = async (text: string, idx: number) => {
+    try { await navigator.clipboard.writeText(text); } catch { /* ignore */ }
+    setCopiedIdx(idx);
+    setTimeout(() => setCopiedIdx(c => (c === idx ? null : c)), 1500);
+  };
+
+  // ── Edit prompt & regenerate (ChatGPT-style) ────────────────────────────────
+  // Loads the user prompt that produced this response back into the composer and
+  // drops that turn onward — both in-memory and in the persisted DB.
+  const handleEditFromResponse = (assistantIdx: number) => {
+    if (phase !== 'idle') return;
+    const userIdx = assistantIdx - 1;
+    if (userIdx < 0 || messages[userIdx]?.role !== 'user') return;
+    const prompt = messages[userIdx].text;
+    window.llmApi?.truncateMessages(conversationId, userIdx).catch(() => {});
+    setMessages(m => m.slice(0, userIdx));
+    setInput(prompt);
+    setTrace(null);
+    requestAnimationFrame(() => composerRef.current?.focus());
+  };
+
   // ── Auto-summarize to workspace memory ──────────────────────────────────────
   const handleSummarizeToMemory = useCallback(async (msgIdx: number) => {
     if (!activeWorkspace || !window.llmApi) return;
@@ -953,6 +981,23 @@ const ChatView: React.FC<ChatViewProps> = ({
                           {fmtCost(msg.cost)} · {(msg.tokensIn ?? 0) + (msg.tokensOut ?? 0)} tok
                         </span>
                       )}
+                      <button
+                        className={'msg-action-btn' + (copiedIdx === i ? ' copied' : '')}
+                        title="Copy message"
+                        onClick={() => handleCopyMessage(msg.text, i)}
+                      >
+                        <Icon name={copiedIdx === i ? 'check' : 'copy'} size={11} />
+                      </button>
+                      {messages[i - 1]?.role === 'user' && (
+                        <button
+                          className="msg-action-btn"
+                          title="Edit prompt & regenerate"
+                          disabled={phase !== 'idle'}
+                          onClick={() => handleEditFromResponse(i)}
+                        >
+                          <Icon name="edit" size={11} />
+                        </button>
+                      )}
                       {activeWorkspace && (
                         <button
                           className={
@@ -1153,6 +1198,7 @@ const ChatView: React.FC<ChatViewProps> = ({
               </div>
 
               <textarea
+                ref={composerRef}
                 className="composer-input"
                 rows={1}
                 placeholder={
